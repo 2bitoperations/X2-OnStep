@@ -26,7 +26,8 @@
 
 #define PLUGIN_VERSION 1.000
 
-// #define PLUGIN_DEBUG 2   // define this to have log files, 1 = bad stuff only, 2 and up.. full debug
+// Debug level is now runtime-configurable via the settings dialog.
+// 0 = off, 1 = errors only, 2 = full trace, 3 = byte-level serial I/O
 
 enum OnStepErrors {PLUGIN_OK=0, NOT_CONNECTED, PLUGIN_CANT_CONNECT, PLUGIN_BAD_CMD_RESPONSE, COMMAND_FAILED, PLUGIN_ERROR, COMMAND_TIMEOUT};
 enum OnStepTrackRate {NOT_TRACKING, SIDEREAL, LUNAR, SOLAR, KING, TRACKING_OTHER};
@@ -119,10 +120,9 @@ public:
 
 	void setStopTrackingOnDisconnect(bool bLeaveOn);
 
-
-#ifdef PLUGIN_DEBUG
+	void setDebugLevel(int nLevel);
 	void log(std::string sLogEntry);
-#endif
+
 private:
 
 	SerXInterface                       *m_pSerx;
@@ -207,12 +207,11 @@ private:
 
 	CStopWatch  m_commandDelayTimer;
 
-#ifdef PLUGIN_DEBUG
-	// timestamp for logs
+	int     m_nDebugLevel;
+
 	const std::string getTimeStamp();
 	std::ofstream m_sLogFile;
 	std::string m_sLogfilePath;
-#endif
 
 };
 

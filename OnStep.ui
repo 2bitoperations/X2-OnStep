@@ -2,32 +2,32 @@
 <ui version="4.0">
  <class>X2Mount</class>
  <widget class="QDialog" name="X2Mount">
-  <property name="geometry">
-   <rect>
-    <x>0</x>
-    <y>0</y>
-    <width>500</width>
-    <height>766</height>
-   </rect>
-  </property>
-  <property name="sizePolicy">
-   <sizepolicy hsizetype="Fixed" vsizetype="Fixed">
-    <horstretch>0</horstretch>
-    <verstretch>0</verstretch>
-   </sizepolicy>
-  </property>
-  <property name="minimumSize">
-   <size>
-    <width>500</width>
-    <height>766</height>
-   </size>
-  </property>
-  <property name="maximumSize">
-   <size>
-    <width>500</width>
-    <height>766</height>
-   </size>
-  </property>
+   <property name="geometry">
+    <rect>
+     <x>0</x>
+     <y>0</y>
+     <width>500</width>
+     <height>800</height>
+    </rect>
+   </property>
+   <property name="sizePolicy">
+    <sizepolicy hsizetype="Fixed" vsizetype="Fixed">
+     <horstretch>0</horstretch>
+     <verstretch>0</verstretch>
+    </sizepolicy>
+   </property>
+   <property name="minimumSize">
+    <size>
+     <width>500</width>
+     <height>800</height>
+    </size>
+   </property>
+   <property name="maximumSize">
+    <size>
+     <width>500</width>
+     <height>800</height>
+    </size>
+   </property>
   <property name="windowTitle">
    <string>OnStep Setup</string>
   </property>
@@ -67,15 +67,15 @@
      <property name="frameShadow">
       <enum>QFrame::Raised</enum>
      </property>
-     <widget class="QPushButton" name="pushButtonOK">
-      <property name="geometry">
-       <rect>
-        <x>281</x>
-        <y>696</y>
-        <width>81</width>
-        <height>24</height>
-       </rect>
-      </property>
+      <widget class="QPushButton" name="pushButtonOK">
+       <property name="geometry">
+        <rect>
+         <x>281</x>
+         <y>730</y>
+         <width>81</width>
+         <height>24</height>
+        </rect>
+       </property>
       <property name="text">
        <string>OK</string>
       </property>
@@ -83,15 +83,15 @@
        <bool>true</bool>
       </property>
      </widget>
-     <widget class="QPushButton" name="pushButtonCancel">
-      <property name="geometry">
-       <rect>
-        <x>370</x>
-        <y>696</y>
-        <width>81</width>
-        <height>24</height>
-       </rect>
-      </property>
+      <widget class="QPushButton" name="pushButtonCancel">
+       <property name="geometry">
+        <rect>
+         <x>370</x>
+         <y>730</y>
+         <width>81</width>
+         <height>24</height>
+        </rect>
+       </property>
       <property name="text">
        <string>Cancel</string>
       </property>
@@ -302,15 +302,15 @@
        <string>OnStep.png</string>
       </property>
      </widget>
-     <widget class="QGroupBox" name="groupBox_2">
-      <property name="geometry">
-       <rect>
-        <x>20</x>
-        <y>330</y>
-        <width>430</width>
-        <height>216</height>
-       </rect>
-      </property>
+      <widget class="QGroupBox" name="groupBox_2">
+       <property name="geometry">
+        <rect>
+         <x>20</x>
+         <y>330</y>
+         <width>430</width>
+         <height>250</height>
+        </rect>
+       </property>
       <property name="title">
        <string>Mount settings</string>
       </property>
@@ -414,21 +414,67 @@
        </item>
       </widget>
       <widget class="QLabel" name="label_2">
-       <property name="geometry">
-        <rect>
-         <x>16</x>
-         <y>176</y>
-         <width>72</width>
-         <height>24</height>
-        </rect>
-       </property>
-       <property name="text">
-        <string>Slew rate :</string>
-       </property>
-       <property name="alignment">
-        <set>Qt::AlignRight|Qt::AlignTrailing|Qt::AlignVCenter</set>
-       </property>
-      </widget>
+        <property name="geometry">
+         <rect>
+          <x>16</x>
+          <y>176</y>
+          <width>72</width>
+          <height>24</height>
+         </rect>
+        </property>
+        <property name="text">
+         <string>Slew rate :</string>
+        </property>
+        <property name="alignment">
+         <set>Qt::AlignRight|Qt::AlignTrailing|Qt::AlignVCenter</set>
+        </property>
+       </widget>
+       <widget class="QLabel" name="label_8">
+        <property name="geometry">
+         <rect>
+          <x>16</x>
+          <y>208</y>
+          <width>72</width>
+          <height>24</height>
+         </rect>
+        </property>
+        <property name="text">
+         <string>Debug log :</string>
+        </property>
+        <property name="alignment">
+         <set>Qt::AlignRight|Qt::AlignTrailing|Qt::AlignVCenter</set>
+        </property>
+       </widget>
+       <widget class="QComboBox" name="comboBox_4">
+        <property name="geometry">
+         <rect>
+          <x>96</x>
+          <y>208</y>
+          <width>184</width>
+          <height>24</height>
+         </rect>
+        </property>
+        <item>
+         <property name="text">
+          <string>Off</string>
+         </property>
+        </item>
+        <item>
+         <property name="text">
+          <string>Errors only</string>
+         </property>
+        </item>
+        <item>
+         <property name="text">
+          <string>Full trace</string>
+         </property>
+        </item>
+        <item>
+         <property name="text">
+          <string>Byte-level I/O</string>
+         </property>
+        </item>
+       </widget>
       <widget class="QLabel" name="homingProgress">
        <property name="geometry">
         <rect>
@@ -512,15 +558,15 @@
        </property>
       </widget>
      </widget>
-     <widget class="QGroupBox" name="groupBox_3">
-      <property name="geometry">
-       <rect>
-        <x>20</x>
-        <y>560</y>
-        <width>430</width>
-        <height>120</height>
-       </rect>
-      </property>
+      <widget class="QGroupBox" name="groupBox_3">
+       <property name="geometry">
+        <rect>
+         <x>20</x>
+         <y>594</y>
+         <width>430</width>
+         <height>120</height>
+        </rect>
+       </property>
       <property name="title">
        <string>Parking</string>
       </property>

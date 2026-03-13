@@ -38,6 +38,7 @@
 #define CHILD_KEY_PARK_POS   "ParkPos"
 #define CHILD_KEY_STOP_TRK   "StopTrackingOnDisconnect"
 #define CHILD_KEY_SLEW_RATE  "SlewRate"
+#define CHILD_KEY_DEBUG_LVL  "DebugLevel"
 
 #define MAX_PORT_NAME_SIZE 120
 
@@ -219,6 +220,7 @@ private:
 	bool 	m_bSyncOnConnect;
 	int 	m_nSlewRateIndex;
 	bool 	m_bStopTrackingOnDisconnect;
+	int 	m_nDebugLevel;
 
 	char 	m_PortName[MAX_PORT_NAME_SIZE];
 	int		m_nPortSpeed;
