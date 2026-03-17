@@ -29,8 +29,8 @@ including branches and tags.** Do not assume permission to push—always verify 
 
 ```bash
 # Build shared library (Linux)
+make clean              # Remove build artifacts first
 make                    # Produces libOnStep.so
-make clean              # Remove build artifacts
 
 # Compiler flags (from Makefile)
 # CPPFLAGS = -fPIC -Wall -Wextra -O2 -g -DSB_LINUX_BUILD -std=gnu++11
