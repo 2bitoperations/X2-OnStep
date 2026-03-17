@@ -40,6 +40,7 @@
 #define CHILD_KEY_STOP_TRK   "StopTrackingOnDisconnect"
 #define CHILD_KEY_SLEW_RATE  "SlewRate"
 #define CHILD_KEY_GUIDE_RATE "GuideRate"
+#define CHILD_KEY_DEBUG_LVL  "DebugLevel"
 
 #define MAX_PORT_NAME_SIZE 120
 
@@ -82,7 +83,8 @@ public:
 	// Operations
 public:
 
-	/*!\name DriverRootInterface Implementation
+	/*!
+ame DriverRootInterface Implementation
 	 See DriverRootInterface.*/
 	//@{
 	virtual DeviceType							deviceType(void)							  {return DriverRootInterface::DT_MOUNT;}
@@ -97,14 +99,16 @@ public:
 	virtual bool								isEstablishLinkAbortable(void) const	;
 	//@}
 
-	/*!\name DriverInfoInterface Implementation
+	/*!
+ame DriverInfoInterface Implementation
 	 See DriverInfoInterface.*/
 	//@{
 	virtual void								driverInfoDetailedInfo(BasicStringInterface& str) const;
 	virtual double								driverInfoVersion(void) const				;
 	//@}
 
-	/*!\name HardwareInfoInterface Implementation
+	/*!
+ame HardwareInfoInterface Implementation
 	 See HardwareInfoInterface.*/
 	//@{
 	virtual void deviceInfoNameShort(BasicStringInterface& str) const				;
@@ -230,6 +234,8 @@ private:
 	int		m_nPortSpeed;
 	int 	m_CurrentRateIndex;
 	int 	m_GuideRateIndex;
+
+	int 	m_nDebugLevel;
 
 	void getPortName(std::string &sPortName) const;
 
