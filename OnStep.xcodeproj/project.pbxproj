@@ -3,7 +3,7 @@
 	archiveVersion = 1;
 	classes = {
 	};
-	objectVersion = 53;
+	objectVersion = 54;
 	objects = {
 
 /* Begin PBXBuildFile section */
@@ -14,10 +14,10 @@
 		93B6BC631E62127D0050E48B /* OnStep.h in Headers */ = {isa = PBXBuildFile; fileRef = 93B6BC5D1E62127D0050E48B /* OnStep.h */; };
 		93B6BC641E62127D0050E48B /* x2mount.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 93B6BC5E1E62127D0050E48B /* x2mount.cpp */; };
 		93B6BC651E62127D0050E48B /* x2mount.h in Headers */ = {isa = PBXBuildFile; fileRef = 93B6BC5F1E62127D0050E48B /* x2mount.h */; };
-		AABB00030000000000000003 /* ZWOMount.cpp in Sources */ = {isa = PBXBuildFile; fileRef = AABB00010000000000000001 /* ZWOMount.cpp */; };
-		AABB00040000000000000004 /* ZWOMount.h in Headers */ = {isa = PBXBuildFile; fileRef = AABB00020000000000000002 /* ZWOMount.h */; };
 		93B6BC681E6223EE0050E48B /* IOKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 93B6BC671E6223EE0050E48B /* IOKit.framework */; };
 		93B6BC6A1E6223F60050E48B /* CoreFoundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 93B6BC691E6223F60050E48B /* CoreFoundation.framework */; };
+		AABB00030000000000000003 /* ZWOMount.cpp in Sources */ = {isa = PBXBuildFile; fileRef = AABB00010000000000000001 /* ZWOMount.cpp */; };
+		AABB00040000000000000004 /* ZWOMount.h in Headers */ = {isa = PBXBuildFile; fileRef = AABB00020000000000000002 /* ZWOMount.h */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -29,10 +29,10 @@
 		93B6BC5D1E62127D0050E48B /* OnStep.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = OnStep.h; sourceTree = "<group>"; };
 		93B6BC5E1E62127D0050E48B /* x2mount.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = x2mount.cpp; sourceTree = "<group>"; };
 		93B6BC5F1E62127D0050E48B /* x2mount.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = x2mount.h; sourceTree = "<group>"; };
-		AABB00010000000000000001 /* ZWOMount.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = ZWOMount.cpp; sourceTree = "<group>"; };
-		AABB00020000000000000002 /* ZWOMount.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = ZWOMount.h; sourceTree = "<group>"; };
 		93B6BC671E6223EE0050E48B /* IOKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = IOKit.framework; path = System/Library/Frameworks/IOKit.framework; sourceTree = SDKROOT; };
 		93B6BC691E6223F60050E48B /* CoreFoundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreFoundation.framework; path = System/Library/Frameworks/CoreFoundation.framework; sourceTree = SDKROOT; };
+		AABB00010000000000000001 /* ZWOMount.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = ZWOMount.cpp; sourceTree = "<group>"; };
+		AABB00020000000000000002 /* ZWOMount.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = ZWOMount.h; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -132,7 +132,7 @@
 			isa = PBXProject;
 			attributes = {
 				BuildIndependentTargetsInParallel = YES;
-				LastUpgradeCheck = 1430;
+				LastUpgradeCheck = 2720;
 				ORGANIZATIONNAME = "RTI-Zone";
 				TargetAttributes = {
 					93B6BC511E62122B0050E48B = {
@@ -215,6 +215,7 @@
 				DEVELOPMENT_TEAM = "";
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GCC_C_LANGUAGE_STANDARD = "compiler-default";
 				GCC_DYNAMIC_NO_PIC = NO;
 				GCC_NO_COMMON_BLOCKS = YES;
@@ -234,6 +235,7 @@
 				MTL_ENABLE_DEBUG_INFO = YES;
 				ONLY_ACTIVE_ARCH = YES;
 				SDKROOT = macosx;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 			};
 			name = Debug;
 		};
@@ -277,6 +279,7 @@
 				DEVELOPMENT_TEAM = "";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GCC_C_LANGUAGE_STANDARD = "compiler-default";
 				GCC_NO_COMMON_BLOCKS = YES;
 				"GCC_PREPROCESSOR_DEFINITIONS[arch=*]" = SB_MAC_BUILD;
@@ -290,6 +293,7 @@
 				MTL_ENABLE_DEBUG_INFO = NO;
 				ONLY_ACTIVE_ARCH = NO;
 				SDKROOT = macosx;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 			};
 			name = Release;
 		};
@@ -306,7 +310,7 @@
 					"\"$(SRCROOT)/\"",
 					"\"$(SRCROOT)/../X2-Examples/licensedinterfaces\"",
 				);
-				MACOSX_DEPLOYMENT_TARGET = 10.13;
+				MACOSX_DEPLOYMENT_TARGET = "$(RECOMMENDED_MACOSX_DEPLOYMENT_TARGET)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 			};
 			name = Debug;
@@ -324,7 +328,7 @@
 					"\"$(SRCROOT)/\"",
 					"\"$(SRCROOT)/../X2-Examples/licensedinterfaces\"",
 				);
-				MACOSX_DEPLOYMENT_TARGET = 10.13;
+				MACOSX_DEPLOYMENT_TARGET = "$(RECOMMENDED_MACOSX_DEPLOYMENT_TARGET)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 			};
 			name = Release;

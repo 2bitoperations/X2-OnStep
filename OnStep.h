@@ -131,7 +131,7 @@ public:
 	// Capability queries — X2Mount uses these instead of a runtime type flag.
 	// Override in derived classes to match the hardware's actual capabilities.
 	virtual bool supportsDriverSlewsToParkPosition() const { return true; }
-	virtual bool supportsFindHome() const { return false; }
+	virtual bool supportsFindHome() const { return true; }
 	virtual bool supportsMotorStatus() const { return false; }
 	virtual bool isZWOVariant() const { return false; }
 
