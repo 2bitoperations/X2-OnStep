@@ -81,8 +81,7 @@ int OnStep::Disconnect(void)
 	if (m_bIsConnected && m_bStopTrackingOnDisconnect)
 		setTrackingRates( false, true, 0.0, 0.0); // stop tracking on disconnect.
 
-	// Close even if m_bIsConnected is already false: a comm error clears it while the
-	// port is still open, and TheSkyX keeps that handle alive for the next Connect.
+	// Close even if m_bIsConnected is false: a comm error clears it but leaves the port open.
 	closeSerialPort();
 
 	return SB_OK;
@@ -95,9 +94,7 @@ int OnStep::openSerialPort()
 		m_sLogFile.flush();
 	}
 
-	// TheSkyX's serial object outlives a failed connection. If it is still open it may
-	// point at a different port or a USB device that has since gone away, so writes
-	// fail with EIO (error 5) however healthy the mount is on m_sPort. Never reuse it.
+	// A leftover handle may point at another port or a vanished device (EIO). Never reuse it.
 	if(m_pSerx->isConnected()) {
 		if(m_nDebugLevel >= 2) {
 			m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] serial port was already open, closing it first" << std::endl;
@@ -112,6 +109,8 @@ int OnStep::openSerialPort()
 		m_sLogFile.flush();
 	}
 	m_bIsConnected = (nErr == 0);
+	m_nCurrentSlewRate = -1; // mount state unknown on a fresh connection
+	cancelDeferredPulses(__func__);
 	if(m_nDebugLevel >= 2) {
 		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] m_bIsConnected: -> " << (m_bIsConnected?"Yes":"No") << std::endl;
 		m_sLogFile.flush();
@@ -131,6 +130,52 @@ void OnStep::closeSerialPort()
 		m_pSerx->close();
 	}
 	m_bIsConnected = false;
+	m_nCurrentSlewRate = -1;
+	cancelDeferredPulses(__func__);
+}
+
+void OnStep::cancelDeferredPulses(const char *pszCaller)
+{
+	if(m_nDebugLevel >= 2 && (m_nPulseDirMask || !m_vPulseQueue.empty())) {
+		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << pszCaller << "] dropping deferred pulses: mask " << m_nPulseDirMask << " -> 0, queued " << m_vPulseQueue.size() << " -> 0" << std::endl;
+		m_sLogFile.flush();
+	}
+	m_nPulseDirMask = 0;
+	m_vPulseQueue.clear();
+}
+
+void OnStep::invalidateSlewRateCache(const char *pszCaller)
+{
+	if(m_nDebugLevel >= 2 && m_nCurrentSlewRate != -1) {
+		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << pszCaller << "] m_nCurrentSlewRate: " << m_nCurrentSlewRate << " -> -1" << std::endl;
+		m_sLogFile.flush();
+	}
+	m_nCurrentSlewRate = -1;
+}
+
+// No-response write without sendCommand()'s wait and sleep, so :Mx#/:Qx# guide moves stay short.
+int OnStep::sendMotionCommand(const std::string sCmd)
+{
+	int nErr = PLUGIN_OK;
+	unsigned long ulBytesWrite;
+
+	if(m_nDebugLevel >= 2) {
+		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] sending '" << sCmd << "'" << std::endl;
+		m_sLogFile.flush();
+	}
+
+	nErr = m_pSerx->writeFile((void *)sCmd.c_str(), sCmd.size(), ulBytesWrite);
+	m_commandDelayTimer.Reset();
+	m_pSerx->flushTx();
+	if(nErr) {
+		if(m_nDebugLevel >= 1) {
+			m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] writeFile error " << nErr << std::endl;
+			m_sLogFile.flush();
+		}
+		if(nErr == ERR_TXTIMEOUT)
+			m_bIsConnected = false;
+	}
+	return nErr;
 }
 
 void OnStep::Reconnect(int nNewPortSpeed)
@@ -161,8 +206,10 @@ int OnStep::sendCommand(const std::string sCmd, std::string &sResp, int nTimeout
 	int nBytesWaiting;
 	int dDelayMs;
 
-	if(m_commandDelayTimer.GetElapsedSeconds()<INTER_COMMAND_WAIT) {
-		dDelayMs = INTER_COMMAND_WAIT - int(m_commandDelayTimer.GetElapsedSeconds() *1000);
+	// Held inside the X2 mutex, so it also delays queued guide-move stops.
+	int nInterCommandWaitMs = interCommandWaitMs();
+	if(nInterCommandWaitMs > 0) {
+		dDelayMs = nInterCommandWaitMs - int(m_commandDelayTimer.GetElapsedSeconds() *1000);
 		if(dDelayMs>0) {
 			std::this_thread::sleep_for(std::chrono::milliseconds(dDelayMs));
 			std::this_thread::yield();
@@ -189,7 +236,7 @@ int OnStep::sendCommand(const std::string sCmd, std::string &sResp, int nTimeout
 	nErr = m_pSerx->writeFile((void *)sCmd.c_str(), sCmd.size(), ulBytesWrite);
 	m_commandDelayTimer.Reset();
 	m_pSerx->flushTx();
-	if(m_nDebugLevel >= 2) {
+	if(m_nDebugLevel >= 3) {
 		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] writeFile returned " << nErr << std::endl;
 		m_sLogFile.flush();
 	}
@@ -208,12 +255,12 @@ int OnStep::sendCommand(const std::string sCmd, std::string &sResp, int nTimeout
 		std::this_thread::sleep_for(std::chrono::milliseconds(NO_RESPONSE_COMMAND_DELAY_MS));
 		return nErr;
 	}
-	if(m_nDebugLevel >= 2) {
+	if(m_nDebugLevel >= 3) {
 		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] calling readResponse, nTimeout=" << nTimeout << " cEndOfResponse=" << (int)cEndOfResponse << " nExpectedResLen=" << nExpectedResLen << std::endl;
 		m_sLogFile.flush();
 	}
 	nErr = readResponse(sResp, nTimeout, cEndOfResponse, nExpectedResLen);
-	if(m_nDebugLevel >= 2) {
+	if(m_nDebugLevel >= 3) {
 		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] readResponse returned " << nErr << std::endl;
 		m_sLogFile.flush();
 	}
@@ -1007,6 +1054,16 @@ int OnStep::setSlewRate(int nRate)
 
 	ssCmd << ":R" << nRate << "#";
 	nErr = sendCommand(ssCmd.str(), sResp, MAX_TIMEOUT, SHORT_RESPONSE, 0);
+	int nNewRate = nErr ? -1 : nRate;
+	if(m_nDebugLevel >= 2) {
+		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] m_nCurrentSlewRate: " << m_nCurrentSlewRate << " -> " << nNewRate << std::endl;
+		m_sLogFile.flush();
+	}
+	m_nCurrentSlewRate = nNewRate;
+	if(nErr && m_nDebugLevel >= 1) {
+		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] sendCommand error " << nErr << std::endl;
+		m_sLogFile.flush();
+	}
 	return nErr;
 }
 
@@ -1265,7 +1322,7 @@ int OnStep::getRateName(int nZeroBasedIndex, std::string &sOut)
 	m_sLogFile.flush();
 	}
 
-	if (nZeroBasedIndex > PLUGIN_NB_SLEW_SPEEDS)
+	if(nZeroBasedIndex < 0 || nZeroBasedIndex >= (int)m_svSlewRateNames.size())
 		return PLUGIN_ERROR;
 
 	sOut.assign(m_svSlewRateNames[nZeroBasedIndex]);
@@ -1286,11 +1343,19 @@ int OnStep::startOpenLoopMove(const MountDriverInterface::MoveDir Dir, unsigned 
 	m_sLogFile.flush();
 	}
 
-	// select rate
-	nErr = setSlewRate(nRate);
-
-	if(nErr)
-		return nErr;
+	// skip :Rn# if already set (keeps guide moves short)
+	bool bFast = useFastMotionCommands();
+	if(bFast && m_nCurrentSlewRate == (int)nRate) {
+		if(m_nDebugLevel >= 2) {
+			m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] rate " << nRate << " already set, not resending" << std::endl;
+			m_sLogFile.flush();
+		}
+	}
+	else {
+		nErr = setSlewRate(nRate);
+		if(nErr)
+			return nErr;
+	}
 
 	// figure out direction
 	switch(Dir){
@@ -1307,50 +1372,138 @@ int OnStep::startOpenLoopMove(const MountDriverInterface::MoveDir Dir, unsigned 
 			sCmd = ":Mw#";
 			break;
 	}
-	nErr = sendCommand(sCmd, sResp, MAX_TIMEOUT, SHORT_RESPONSE, 0);
+	if(bFast)
+		nErr = sendMotionCommand(sCmd);
+	else
+		nErr = sendCommand(sCmd, sResp, MAX_TIMEOUT, SHORT_RESPONSE, 0);
+	if(nErr && m_nDebugLevel >= 1) {
+		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] " << sCmd << " error " << nErr << std::endl;
+		m_sLogFile.flush();
+	}
 	return nErr;
 }
 
-int OnStep::startPulseGuide(std::string sDirection, int nDurationMs)
-{
-	int nErr = PLUGIN_OK;
-	std::string sResp;
+static const char s_cPulseDirChar[] = {'n', 's', 'e', 'w'}; // indexed by MD_NORTH..MD_WEST
 
-	if(!m_bIsConnected)
-		return ERR_COMMNOLINK;
+int OnStep::startDeferredPulse(const MountDriverInterface::MoveDir Dir, std::chrono::steady_clock::time_point tStart)
+{
+	unsigned int nDir = static_cast<unsigned int>(Dir);
 
 	if(m_nDebugLevel >= 2) {
-		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] dir: " << sDirection << " ms: " << nDurationMs << std::endl;
+		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] Called. Dir=" << nDir << std::endl;
+		m_sLogFile.flush();
+	}
+	if(nDir > MountDriverInterface::MD_WEST)
+		return COMMAND_FAILED;
+
+	m_tPulseStart[nDir] = tStart;
+	unsigned int nNewMask = m_nPulseDirMask | (1u << nDir);
+	if(m_nDebugLevel >= 2) {
+		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] m_nPulseDirMask: " << m_nPulseDirMask << " -> " << nNewMask << std::endl;
+		m_sLogFile.flush();
+	}
+	m_nPulseDirMask = nNewMask;
+	return PLUGIN_OK;
+}
+
+int OnStep::stopDeferredPulses(std::chrono::steady_clock::time_point tStop)
+{
+	if(m_nDebugLevel >= 2) {
+		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] Called. m_nPulseDirMask=" << m_nPulseDirMask << std::endl;
 		m_sLogFile.flush();
 	}
 
-	// Make sure duration is exactly 4 digits
-	std::stringstream ss;
-	ss << ":Mg" << sDirection << std::setfill('0') << std::setw(4) << nDurationMs << "#";
-
-	nErr = sendCommand(ss.str(), sResp, MAX_TIMEOUT, SHORT_RESPONSE, 0);
-	return nErr;
+	for(unsigned int nDir = MountDriverInterface::MD_NORTH; nDir <= MountDriverInterface::MD_WEST; nDir++) {
+		if(!(m_nPulseDirMask & (1u << nDir)))
+			continue;
+		long long nMs = std::chrono::duration_cast<std::chrono::milliseconds>(tStop - m_tPulseStart[nDir]).count();
+		if(m_nDebugLevel >= 2) {
+			m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] dir " << s_cPulseDirChar[nDir] << " measured " << nMs << " ms" << std::endl;
+			m_sLogFile.flush();
+		}
+		if(nMs > MAX_DEFERRED_PULSE_MS) {
+			if(m_nDebugLevel >= 1) {
+				m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] dir " << s_cPulseDirChar[nDir] << " " << nMs << " ms capped to " << MAX_DEFERRED_PULSE_MS << " ms" << std::endl;
+				m_sLogFile.flush();
+			}
+			nMs = MAX_DEFERRED_PULSE_MS;
+		}
+		while(nMs > 0) {
+			int nChunk = (int)std::min<long long>(nMs, MAX_PULSE_GUIDE_MS);
+			m_vPulseQueue.push_back(std::make_pair((int)nDir, nChunk));
+			nMs -= nChunk;
+		}
+	}
+	if(m_nDebugLevel >= 2) {
+		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] m_nPulseDirMask: " << m_nPulseDirMask << " -> 0, queued pulses=" << m_vPulseQueue.size() << std::endl;
+		m_sLogFile.flush();
+	}
+	m_nPulseDirMask = 0;
+	return PLUGIN_OK;
 }
 
+int OnStep::sendNextDeferredPulse(int &nWaitMs)
+{
+	int nErr = PLUGIN_OK;
+	nWaitMs = 0;
+
+	if(m_nDebugLevel >= 2) {
+		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] Called. queued=" << m_vPulseQueue.size() << std::endl;
+		m_sLogFile.flush();
+	}
+	if(m_vPulseQueue.empty())
+		return PLUGIN_OK;
+
+	std::pair<int, int> pulse = m_vPulseQueue.front();
+	m_vPulseQueue.erase(m_vPulseQueue.begin());
+
+	std::stringstream ssCmd;
+	ssCmd << ":Mg" << s_cPulseDirChar[pulse.first] << std::setfill('0') << std::setw(4) << pulse.second << "#";
+	nErr = sendMotionCommand(ssCmd.str());
+	if(nErr) {
+		if(m_nDebugLevel >= 1) {
+			m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] " << ssCmd.str() << " error " << nErr << ", dropping " << m_vPulseQueue.size() << " queued pulses" << std::endl;
+			m_sLogFile.flush();
+		}
+		m_vPulseQueue.clear();
+		return nErr;
+	}
+	nWaitMs = pulse.second;
+	if(m_nDebugLevel >= 2) {
+		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] sent " << ssCmd.str() << " nWaitMs=" << nWaitMs << " remaining=" << m_vPulseQueue.size() << std::endl;
+		m_sLogFile.flush();
+	}
+	return PLUGIN_OK;
+}
 
 int OnStep::stopOpenLoopMove()
 {
 	int nErr = PLUGIN_OK;
+	int nCmdErr;
 	std::string sResp;
+	bool bFast = useFastMotionCommands();
+	static const char *svStopCmds[] = {":Qn#", ":Qs#", ":Qe#", ":Qw#"}; // indexed by MD_NORTH..MD_WEST
 
 	if(m_nDebugLevel >= 2) {
 	m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] active dir mask: " << m_nOpenLoopDirMask << std::endl;
 	m_sLogFile.flush();
 	}
 
-	if(m_nOpenLoopDirMask & (1u << MountDriverInterface::MD_NORTH))
-		nErr = sendCommand(":Qn#", sResp, MAX_TIMEOUT, SHORT_RESPONSE, 0);
-	if(m_nOpenLoopDirMask & (1u << MountDriverInterface::MD_SOUTH))
-		nErr = sendCommand(":Qs#", sResp, MAX_TIMEOUT, SHORT_RESPONSE, 0);
-	if(m_nOpenLoopDirMask & (1u << MountDriverInterface::MD_EAST))
-		nErr = sendCommand(":Qe#", sResp, MAX_TIMEOUT, SHORT_RESPONSE, 0);
-	if(m_nOpenLoopDirMask & (1u << MountDriverInterface::MD_WEST))
-		nErr = sendCommand(":Qw#", sResp, MAX_TIMEOUT, SHORT_RESPONSE, 0);
+	for(unsigned int nDir = MountDriverInterface::MD_NORTH; nDir <= MountDriverInterface::MD_WEST; nDir++) {
+		if(!(m_nOpenLoopDirMask & (1u << nDir)))
+			continue;
+		if(bFast)
+			nCmdErr = sendMotionCommand(svStopCmds[nDir]);
+		else
+			nCmdErr = sendCommand(svStopCmds[nDir], sResp, MAX_TIMEOUT, SHORT_RESPONSE, 0);
+		if(nCmdErr) {
+			nErr = nCmdErr;
+			if(m_nDebugLevel >= 1) {
+				m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] " << svStopCmds[nDir] << " error " << nErr << std::endl;
+				m_sLogFile.flush();
+			}
+		}
+	}
 	m_nOpenLoopDirMask = 0;
 
 	return nErr;
@@ -1729,6 +1882,8 @@ int OnStep::Abort()
 	m_sLogFile.flush();
 	}
 
+	invalidateSlewRateCache(__func__);
+	cancelDeferredPulses(__func__);
 	nErr = sendCommand(":Q#", sResp, 0);
 
 	return nErr;
@@ -2390,7 +2545,23 @@ std::string& OnStep::rtrim(std::string& str, const std::string& filter)
 void OnStep::setDebugLevel(int nLevel)
 {
 	if(nLevel > 0 && !m_sLogFile.is_open()) {
-		m_sLogFile.open(m_sLogfilePath, std::ios::out | std::ios::trunc);
+		// Append so a plugin reload keeps the previous session; rotate when too big.
+		bool bRotated = false;
+		std::ifstream fExisting(m_sLogfilePath, std::ios::in | std::ios::binary | std::ios::ate);
+		if(fExisting.is_open()) {
+			std::streamoff nSize = fExisting.tellg();
+			fExisting.close();
+			if(nSize > (std::streamoff)MAX_LOG_FILE_SIZE) {
+				std::string sOldLog = m_sLogfilePath.substr(0, m_sLogfilePath.size() - 4) + ".old.txt";
+				std::remove(sOldLog.c_str());
+				bRotated = (std::rename(m_sLogfilePath.c_str(), sOldLog.c_str()) == 0);
+			}
+		}
+		m_sLogFile.open(m_sLogfilePath, std::ios::out | std::ios::app);
+		if(m_sLogFile.is_open()) {
+			m_sLogFile << std::endl << "["<<getTimeStamp()<<"]"<< " [setDebugLevel] ===== Log opened (level " << nLevel << ")" << (bRotated?", previous log rotated":"") << " =====" << std::endl;
+			m_sLogFile.flush();
+		}
 	}
 	else if(nLevel == 0 && m_sLogFile.is_open()) {
 		m_sLogFile.close();
@@ -2411,16 +2582,19 @@ void OnStep::log(std::string sLogEntry)
 
 const std::string OnStep::getTimeStamp()
 {
-	struct timespec ts;
-	clock_gettime(CLOCK_REALTIME, &ts);
+	std::chrono::system_clock::time_point tNow = std::chrono::system_clock::now();
+	time_t tSecs = std::chrono::system_clock::to_time_t(tNow);
+	int nMs = (int)(std::chrono::duration_cast<std::chrono::milliseconds>(tNow.time_since_epoch()).count() % 1000);
 	struct tm tstruct;
-	localtime_r(&ts.tv_sec, &tstruct);
+#ifdef WIN32
+	localtime_s(&tstruct, &tSecs);
+#else
+	localtime_r(&tSecs, &tstruct);
+#endif
 	char buf[32];
 	std::strftime(buf, sizeof(buf), "%Y-%m-%d.%H:%M:%S", &tstruct);
-	// std::format("{}.{:03d}", buf, ms) would be cleaner (C++20) but
-	// Apple's libc++ didn't ship <format> until Xcode 15 / macOS 14.
 	std::ostringstream oss;
-	oss << buf << '.' << std::setw(3) << std::setfill('0') << (int)(ts.tv_nsec / 1000000L);
+	oss << buf << '.' << std::setw(3) << std::setfill('0') << nMs;
 	return oss.str();
 }
 
