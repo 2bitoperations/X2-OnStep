@@ -15,6 +15,7 @@
 #include <ctime>
 #include <cmath>
 #include <algorithm>
+#include <cstdio>
 
 #include "../../licensedinterfaces/sberrorx.h"
 #include "../../licensedinterfaces/theskyxfacadefordriversinterface.h"
@@ -41,6 +42,9 @@ enum OnStepSideOfPier {WEST, EAST};
 #define PLUGIN_NB_SLEW_SPEEDS 			10
 #define NO_RESPONSE_COMMAND_DELAY_MS	100
 #define SHORT_RESPONSE  				0x04   // EOT
+#define MAX_PULSE_GUIDE_MS				3000   // ZWO :Mgdnnnn# accepts 0000-3000 ms
+#define MAX_LOG_FILE_SIZE				(500LL * 1024 * 1024)   // rotate OnStepLog.txt -> OnStepLog.old.txt at open when larger
+#define PULSE_GUIDE_SETTLE_MS			20     // extra wait after each firmware pulse
 
 // Define Class for Astrometric Instruments OnStep controller.
 class OnStep
@@ -87,10 +91,19 @@ public:
 
 	int startOpenLoopMove(const MountDriverInterface::MoveDir Dir, unsigned int nRate);
 	int stopOpenLoopMove();
-	int getNbSlewRates();
+	virtual int getNbSlewRates();
+
+	// Firmware pulse guiding through the open-loop-move interface. TheSkyX only calls
+	// start/stop, so the start is recorded, and at stop the measured duration is sent as
+	// firmware-timed :Mgdnnnn# pulses (split at MAX_PULSE_GUIDE_MS, one at a time).
+	// The caller sends each pulse with sendNextDeferredPulse() and waits nWaitMs between them.
+	virtual int pulseGuideRateIndex() const { return -1; } // -1 = not supported
+	bool isPulseGuideRateIndex(int nRateIndex) const { return nRateIndex >= 0 && nRateIndex == pulseGuideRateIndex(); }
+	int startDeferredPulse(const MountDriverInterface::MoveDir Dir, std::chrono::steady_clock::time_point tStart);
+	int stopDeferredPulses(std::chrono::steady_clock::time_point tStop);
+	int sendNextDeferredPulse(int &nWaitMs);
 	virtual int getRateName(int nZeroBasedIndex, std::string &sOut);
 
-	virtual int startPulseGuide(std::string sDirection, int nDurationMs);
 
 	virtual int gotoParkPos(double dAlt, double dAz);
 	virtual int gotoPark();
@@ -193,6 +206,22 @@ protected:
 	double  m_dGotoDECTarget = 0;                      // Current Goto Target Dec;
 
 	unsigned int    m_nOpenLoopDirMask = 0; // bitmask of active dirs: bit N=MD_NORTH..MD_WEST (values 0-3)
+	int             m_nCurrentSlewRate = -1; // last :Rn# the mount accepted; -1 = unknown (forces a resend)
+
+	unsigned int    m_nPulseDirMask = 0;     // dirs with a deferred pulse started (bit N = MD_NORTH..MD_WEST)
+	std::chrono::steady_clock::time_point m_tPulseStart[4];
+	std::vector<std::pair<int, int>> m_vPulseQueue; // (dir, ms) pulses still to send
+
+	// Open-loop moves are how TheSkyX autoguides, and it times each correction itself
+	// (often 10-60 ms). The normal sendCommand() inter-command wait and post-write sleep
+	// added 200-700 ms to every guide move. Mounts that return true here skip redundant
+	// :Rn# and send :Mx#/:Qx# with sendMotionCommand() (no wait, no sleep).
+	virtual bool useFastMotionCommands() const { return false; }
+	// Minimum gap between serial commands in sendCommand(). Needed for OnStep WiFi.
+	virtual int interCommandWaitMs() const { return INTER_COMMAND_WAIT; }
+	int     sendMotionCommand(const std::string sCmd);
+	// Forget the cached :Rn# (call after anything that may change the firmware's move speed).
+	void    invalidateSlewRateCache(const char *pszCaller);
 
 	// limits don't change mid-course so we cache them
 	bool    m_bLimitCached = false;

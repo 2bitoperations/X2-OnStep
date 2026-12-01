@@ -385,6 +385,9 @@
          </item>
          <item row="5" column="0">
           <widget class="QLabel" name="label_guideRate">
+           <property name="toolTip">
+            <string>Speed TheSkyX uses when it autoguides through the mount (open-loop moves).&#10;Recalibrate the autoguider after changing this.</string>
+           </property>
            <property name="text">
             <string>Guide rate :</string>
            </property>
@@ -414,8 +417,11 @@
          </item>
          <item row="6" column="0">
           <widget class="QLabel" name="label_zwoGuideRate">
+           <property name="toolTip">
+            <string>Guide rate stored in the ZWO mount firmware (:Rg / :Ggr), 0.10–0.90x sidereal.&#10;Speed of the mount's own pulse-guide command (:Mg), and probably its ST-4 port.&#10;TheSkyX autoguiding uses it only when 'Guide rate' above is set to 'Pulse guide'.&#10;Recalibrate the autoguider after changing it.</string>
+           </property>
            <property name="text">
-            <string>ZWO Pulse Guide Rate :</string>
+            <string>ZWO pulse guide rate :</string>
            </property>
            <property name="alignment">
             <set>Qt::AlignRight|Qt::AlignTrailing|Qt::AlignVCenter</set>
@@ -424,8 +430,11 @@
          </item>
          <item row="6" column="1">
           <widget class="QDoubleSpinBox" name="spinBox_zwoGuideRate">
+           <property name="toolTip">
+            <string>Guide rate stored in the ZWO mount firmware (:Rg / :Ggr), 0.10–0.90x sidereal.&#10;Speed of the mount's own pulse-guide command (:Mg), and probably its ST-4 port.&#10;TheSkyX autoguiding uses it only when 'Guide rate' above is set to 'Pulse guide'.&#10;Recalibrate the autoguider after changing it.</string>
+           </property>
            <property name="decimals">
-            <number>1</number>
+            <number>2</number>
            </property>
            <property name="minimum">
             <double>0.1</double>
@@ -434,7 +443,7 @@
             <double>0.9</double>
            </property>
            <property name="singleStep">
-            <double>0.1</double>
+            <double>0.01</double>
            </property>
            <property name="value">
             <double>0.5</double>

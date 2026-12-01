@@ -331,6 +331,10 @@ Read/write via `m_pIniUtil->readInt()` / `m_pIniUtil->writeInt()`.
 
 - **WiFi latency:** OnStep WiFi can take up to 1600ms to respond. Default `MAX_TIMEOUT = 2000`.
 - **Inter-command delay:** 150ms minimum between serial commands (`INTER_COMMAND_DELAY_SECONDS`).
+  Exception: ZWO (USB serial) uses no gap at all. `ZWOMount::interCommandWaitMs()` returns 0, and
+  open-loop move/stop commands (`:Mx#`/`:Qx#`) go through `sendMotionCommand()` with no post-write sleep.
+  TheSkyX guides with 10-60 ms open-loop moves and polls back-to-back; a gap held inside the X2 mutex
+  delayed every guide-move stop by ~100 ms.
 - **Retry on failure:** For coordinate reads (`getRaAndDec`, `getAltAndAz`), retry once
   after 200ms sleep, then return cached values with `PLUGIN_OK` (graceful degradation).
 - **Platform guards:** Use `#ifdef WIN32` for platform-specific code, `SB_LINUX_BUILD` for Linux.
