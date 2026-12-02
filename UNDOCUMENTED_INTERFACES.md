@@ -9,17 +9,17 @@ function behaviour, known bugs and their fixes, and investigation methodology.
 ## Background
 
 The official X2-Examples SDK doesn't document several advanced mount features. We wanted to add
-support for DirectGuide and Find Home to our OnStep plugin. Since the SDK was silent on these, we
+support for Find Home to our OnStep plugin. Since the SDK was silent on these, we
 examined the TSX binary directly.
 
 ### Discovery approach
 
-1. Search the X2-Examples directory: `grep -rnIE "DirectGuide|Startup|Home|FindHome"`.
+1. Search the X2-Examples directory: `grep -rnIE "Startup|Home|FindHome"`.
    Found `dapiFindHome` for Domes and `ERR_MOUNTNOTHOMED` (231), but nothing for mount homing.
 2. Examine the TheSkyX binary and bundled mount plugins. On Linux:
    `~/TheSkyX/TheSkyX` and `~/TheSkyX/Resources/Common/PlugIns64/MountPlugIns/*.so`.
 3. `strings ~/TheSkyX/TheSkyX | c++filt` — reveals vtables and virtual method declarations for
-   classes not in the SDK. Found clear signatures for `FindHomeInterface` and `DirectGuideInterface`.
+   classes not in the SDK. Found clear signatures for `FindHomeInterface`.
 4. Examine built-in plugins (e.g. `LX200FindHome`) to see what methods they implement alongside
    the documented ones. `LX200FindHome::motorStatus(unsigned short&, unsigned short&)` proved
    `motorStatus` belongs to the find home implementation.
@@ -34,21 +34,7 @@ examined the TSX binary directly.
 
 ## Discovered Interfaces
 
-### DirectGuideInterface
-
-DirectGuide is Software Bisque's high-resolution guiding method. It sends offsets directly to the
-mount and is separate from the standard `PulseGuideInterface2`.
-
-```cpp
-class DirectGuideInterface {
-public:
-    virtual ~DirectGuideInterface() {}
-    virtual int directGuideMoveTelescope(const double& dRA, const double& dDec) = 0;
-    virtual int directGuideAbort() = 0;
-    virtual bool directGuideAsynchronous() = 0;
-    virtual int setDirectGuideAsynchronous(bool bAsync) = 0;
-};
-```
+`DirectGuideInterface` was implemented and removed: ZWO firmware can't be made to do absolute guide moves. Revisit if it ever can (see git history).
 
 ### FindHomeInterface
 
@@ -237,9 +223,7 @@ Four instructions: save regs, nop, restore regs, ret.
 int X2Mount::queryAbstraction(const char* pszName, void** ppVal) {
     *ppVal = NULL;
 
-    if (!strcmp(pszName, "DirectGuideInterface"))
-        *ppVal = dynamic_cast<DirectGuideInterface*>(this);
-    else if (!strcmp(pszName, "FindHomeInterface") && m_bIsZWOMount)
+    if (!strcmp(pszName, "FindHomeInterface") && m_bIsZWOMount)
         *ppVal = static_cast<FindHomeInterface*>(this);
     else if (!strcmp(pszName, "MotorStatusInterface") && m_bIsZWOMount)
         *ppVal = static_cast<MotorStatusInterface*>(this);
@@ -253,41 +237,11 @@ mounts do not expose these — without the gate, a non-homing mount would have `
 `0,0` permanently, locking mount state to 7 and blocking all slews.
 
 Use `static_cast` for `FindHomeInterface` and `MotorStatusInterface` (required for correct thunk
-generation in the vtable). `dynamic_cast` is fine for `DirectGuideInterface`.
+generation in the vtable).
 
 ---
 
 ## ZWO Protocol Implementation
-
-### DirectGuideInterface
-
-| Method | TSX contract | Our implementation |
-|--------|-------------|-------------------|
-| `directGuideMoveTelescope(dRA, dDec)` | Apply arcsecond offsets | Converts to pulse durations → `:Mgd{dir}{nnnn}#` |
-| `directGuideAbort()` | Abort in-progress move | Calls `Abort()` → `:Q#` |
-| `directGuideAsynchronous()` | True if async | Returns `true` |
-| `setDirectGuideAsynchronous(bool)` | Toggle async mode | No-op; always async |
-
-#### Arcsecond-to-millisecond conversion
-
-```
-sidereal_rate = 15.04106858 arcsec/sec
-guide_rate    = m_dZWOGuideRate × sidereal_rate   (arcsec/sec)
-duration_ms   = |offset_arcsec| / guide_rate × 1000
-```
-
-Sign → direction: RA+ = `e`, RA− = `w`, Dec+ = `n`, Dec− = `s`. Zero-duration pulses skipped.
-
-#### Wire format: `:Mgd{dir}{nnnn}#`
-
-`{nnnn}` is zero-padded 4-digit milliseconds (e.g. `:Mgde0250#` = 250 ms east). No response —
-`sendCommand` called with `SHORT_RESPONSE, 0`.
-
-#### Guide rate
-
-`m_dZWOGuideRate` persisted in INI (default `0.5` = 50% sidereal ≈ 7.52 arcsec/sec), exposed as
-spinbox in settings dialog. On connect, `ZWOMount::getGuideRate()` sends `:Ggr#` to read actual
-hardware value and overwrites the cached rate. On settings save, `setGuideRate()` sends `:Rg{rate}#`.
 
 ### FindHomeInterface / MotorStatusInterface — Bug History
 

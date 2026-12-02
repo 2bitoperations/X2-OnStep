@@ -13,23 +13,9 @@ int ZWOMount::Connect(std::string sPort)
 
 	m_sPort.assign(sPort);
 	m_bIsConnected = false;
+	m_bMeridianRespCached = false;
 
-	if (!m_pSerx->isConnected()) {
-		nErr = m_pSerx->open(m_sPort.c_str(), m_nPortSpeed, SerXInterface::B_NOPARITY);
-		if(nErr == 0)
-			m_bIsConnected = true;
-		else
-			m_bIsConnected = false;
-	}
-	else
-		m_bIsConnected = true;
-
-	if(m_nDebugLevel >= 2) {
-		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] m_bIsConnected: -> " << (m_bIsConnected?"Yes":"No") << std::endl;
-		m_sLogFile.flush();
-	}
-
-	if(!m_bIsConnected)
+	if(openSerialPort())
 		return ERR_COMMNOLINK;
 
 	{
@@ -79,8 +65,16 @@ int ZWOMount::Connect(std::string sPort)
 		if(nErr == COMMAND_TIMEOUT)
 			nErr = PLUGIN_OK;
 		if(m_nDebugLevel >= 2) {
-			m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] SMGE response : '" << sResp << "'" << std::endl;
+			m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] SMGE response : '" << sResp << "' (nErr=" << nErr << ")" << std::endl;
 			m_sLogFile.flush();
+		}
+		if(nErr) {
+			if(m_nDebugLevel >= 1) {
+				m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] SMGE error " << nErr << std::endl;
+				m_sLogFile.flush();
+			}
+			closeSerialPort();
+			return nErr;
 		}
 
 		yy = yy - (int(yy / 1000) * 1000);
@@ -104,20 +98,20 @@ int ZWOMount::Connect(std::string sPort)
 			m_sLogFile.flush();
 		}
 
-		nErr |= sendCommand(ssCmd.str(), sResp, MAX_TIMEOUT, SHORT_RESPONSE, 1);
+		nErr = sendCommand(ssCmd.str(), sResp, MAX_TIMEOUT, SHORT_RESPONSE, 1);
 		if(nErr == COMMAND_TIMEOUT)
 			nErr = PLUGIN_OK;
 		if(m_nDebugLevel >= 2) {
-			m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] SMTI response : '" << sResp << "'" << std::endl;
+			m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] SMTI response : '" << sResp << "' (nErr=" << nErr << ")" << std::endl;
 			m_sLogFile.flush();
 		}
 
 		if(nErr) {
 			if(m_nDebugLevel >= 1) {
-				m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] Site/time sync error " << nErr << std::endl;
+				m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] SMTI error " << nErr << std::endl;
 				m_sLogFile.flush();
 			}
-			m_bIsConnected = false;
+			closeSerialPort();
 			return nErr;
 		}
 	}
@@ -125,13 +119,11 @@ int ZWOMount::Connect(std::string sPort)
 	// Query current homing state without moving the mount.
 	nErr = isHomingDone(m_bIsAtHome);
 	if(nErr) {
-		if(nErr == ERR_TXTIMEOUT)
-			m_bIsConnected = false;
 		if(m_nDebugLevel >= 1) {
 			m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] isHomingDone error : " << nErr << std::endl;
 			m_sLogFile.flush();
 		}
-		m_bIsConnected = false;
+		closeSerialPort();
 		return nErr;
 	}
 	if(m_bIsAtHome && !m_bHasBeenHomed) {
@@ -259,6 +251,42 @@ int ZWOMount::isTrackingOn(bool &bTrackOn)
 	return PLUGIN_OK;
 }
 
+int ZWOMount::getMeridianResponse(std::string &sResp, bool bForceRefresh)
+{
+	int nErr = PLUGIN_OK;
+
+	if(m_nDebugLevel >= 2) {
+		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] Called. bForceRefresh=" << (bForceRefresh?"Yes":"No") << " m_bMeridianRespCached=" << (m_bMeridianRespCached?"Yes":"No") << std::endl;
+		m_sLogFile.flush();
+	}
+
+	if(m_bMeridianRespCached && !bForceRefresh) {
+		sResp = m_sMeridianResp;
+		if(m_nDebugLevel >= 2) {
+			m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] sResp='" << sResp << "' (cached)" << std::endl;
+			m_sLogFile.flush();
+		}
+		return PLUGIN_OK;
+	}
+
+	nErr = sendCommand(":GTa#", sResp);
+	if(nErr) {
+		if(m_nDebugLevel >= 1) {
+			m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] :GTa# error " << nErr << std::endl;
+			m_sLogFile.flush();
+		}
+		return nErr;
+	}
+
+	if(m_nDebugLevel >= 2) {
+		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] m_sMeridianResp: '" << m_sMeridianResp << "' -> '" << sResp << "'" << std::endl;
+		m_sLogFile.flush();
+	}
+	m_sMeridianResp = sResp;
+	m_bMeridianRespCached = true;
+	return PLUGIN_OK;
+}
+
 int ZWOMount::getLimits(double &dHoursEast, double &dHoursWest)
 {
 	int nErr = PLUGIN_OK;
@@ -269,7 +297,7 @@ int ZWOMount::getLimits(double &dHoursEast, double &dHoursWest)
 		m_sLogFile.flush();
 	}
 
-	nErr = sendCommand(":GTa#", sResp);
+	nErr = getMeridianResponse(sResp, false);
 	if(nErr) {
 		if(m_nDebugLevel >= 1) {
 			m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] :GTa# ERROR : " << nErr << " , sResp : " << sResp << std::endl;
@@ -319,6 +347,8 @@ int ZWOMount::gotoPark()
 		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] Called." << std::endl;
 		m_sLogFile.flush();
 	}
+	invalidateSlewRateCache(__func__); // firmware may change the move speed during this operation
+	cancelDeferredPulses(__func__);
 
 	if(m_nDebugLevel >= 2) {
 		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] m_bIsParking: " << (m_bIsParking?"Yes":"No") << " -> Yes" << std::endl;
@@ -374,6 +404,8 @@ int ZWOMount::unPark()
 		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] Called." << std::endl;
 		m_sLogFile.flush();
 	}
+	invalidateSlewRateCache(__func__); // firmware may change the move speed during this operation
+	cancelDeferredPulses(__func__);
 
 	m_bZWOParked = false;
 
@@ -454,6 +486,8 @@ int ZWOMount::homeMount()
 		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] Called. m_bIsAtHome=" << (m_bIsAtHome?"Yes":"No") << " m_bHasBeenHomed=" << (m_bHasBeenHomed?"Yes":"No") << std::endl;
 		m_sLogFile.flush();
 	}
+	invalidateSlewRateCache(__func__); // firmware may change the move speed during this operation
+	cancelDeferredPulses(__func__);
 
 	// The ZWO firmware sets the H flag in :GU# at power-up even before a physical
 	// homing sweep, so m_bIsAtHome cannot be used to skip sending :hC#.
@@ -544,6 +578,16 @@ int ZWOMount::isAligned(bool &bAligned)
 	if(m_nDebugLevel >= 3) {
 		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] m_bHasBeenHomed=" << (m_bHasBeenHomed?"Yes":"No") << std::endl;
 		m_sLogFile.flush();
+	}
+
+	// Once homed the answer is always Yes; skip :Gh# (TSX polls this during guide moves).
+	if(m_bHasBeenHomed) {
+		bAligned = true;
+		if(m_nDebugLevel >= 2) {
+			m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] bAligned : Yes (cached, m_bHasBeenHomed)" << std::endl;
+			m_sLogFile.flush();
+		}
+		return PLUGIN_OK;
 	}
 
 	nErr = sendCommand(":Gh#", sResp);
@@ -662,8 +706,6 @@ int ZWOMount::setHeightLimits(bool bEnable, int nUpperDeg, int nLowerDeg)
 {
 	int nErr = PLUGIN_OK;
 	std::string sResp;
-	char cmd[32];
-
 	if(m_nDebugLevel >= 2) {
 		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] Called. bEnable=" << (bEnable?"Yes":"No") << " upper=" << nUpperDeg << " lower=" << nLowerDeg << std::endl;
 		m_sLogFile.flush();
@@ -672,15 +714,21 @@ int ZWOMount::setHeightLimits(bool bEnable, int nUpperDeg, int nLowerDeg)
 	nErr = sendCommand(bEnable ? ":SLE#" : ":SLD#", sResp, 0);
 	if(nErr == COMMAND_TIMEOUT) nErr = PLUGIN_OK;
 
-	snprintf(cmd, sizeof(cmd), ":SLH%02d#", nUpperDeg);
-	nErr = sendCommand(cmd, sResp);
+	{
+		std::ostringstream oss;
+		oss << ":SLH" << std::setw(2) << std::setfill('0') << nUpperDeg << "#";
+		nErr = sendCommand(oss.str(), sResp);
+	}
 	if(nErr && m_nDebugLevel >= 1) {
 		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] :SLH error " << nErr << std::endl;
 		m_sLogFile.flush();
 	}
 
-	snprintf(cmd, sizeof(cmd), ":SLL%02d#", nLowerDeg);
-	nErr = sendCommand(cmd, sResp);
+	{
+		std::ostringstream oss;
+		oss << ":SLL" << std::setw(2) << std::setfill('0') << nLowerDeg << "#";
+		nErr = sendCommand(oss.str(), sResp);
+	}
 	if(nErr && m_nDebugLevel >= 1) {
 		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] :SLL error " << nErr << std::endl;
 		m_sLogFile.flush();
@@ -704,7 +752,7 @@ int ZWOMount::getMeridianConfig(int &nTrackPastDeg, int &nSlewPastDeg)
 		m_sLogFile.flush();
 	}
 
-	nErr = sendCommand(":GTa#", sResp);
+	nErr = getMeridianResponse(sResp, true); // settings dialog: read live
 	if(nErr || sResp.length() < 5) {
 		nTrackPastDeg = 0;
 		nSlewPastDeg = 0;
@@ -734,7 +782,6 @@ int ZWOMount::setMeridianConfig(int nTrackPastDeg, int nSlewPastDeg)
 {
 	int nErr = PLUGIN_OK;
 	std::string sResp;
-	char cmd[32];
 
 	if(m_nDebugLevel >= 2) {
 		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] Called. track=" << nTrackPastDeg << " slew=" << nSlewPastDeg << std::endl;
@@ -742,12 +789,23 @@ int ZWOMount::setMeridianConfig(int nTrackPastDeg, int nSlewPastDeg)
 	}
 
 	// :STannsnn# — nn = two single-bit flags (digit1=flip, digit2=continue-tracking), snn = signed slew limit angle (0..15 degrees past meridian)
-	snprintf(cmd, sizeof(cmd), ":STa%02d%+03d#", nTrackPastDeg, nSlewPastDeg);
+	std::ostringstream oss;
+	oss << ":STa"
+	    << std::setw(2) << std::setfill('0') << nTrackPastDeg
+	    << std::showpos << std::internal << std::setw(3) << std::setfill('0') << nSlewPastDeg
+	    << "#";
+	std::string cmd = oss.str();
 	nErr = sendCommand(cmd, sResp);
 	if(nErr && m_nDebugLevel >= 1) {
 		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] :STa error " << nErr << std::endl;
 		m_sLogFile.flush();
 	}
+	// Clear the :GTa# cache even if :STa failed.
+	if(m_nDebugLevel >= 2) {
+		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] m_bMeridianRespCached: " << (m_bMeridianRespCached?"Yes":"No") << " -> No" << std::endl;
+		m_sLogFile.flush();
+	}
+	m_bMeridianRespCached = false;
 
 	if(m_nDebugLevel >= 2) {
 		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] cmd='" << cmd << "'" << std::endl;
@@ -799,15 +857,17 @@ int ZWOMount::setGuideRate(double dRate)
 {
 	int nErr = PLUGIN_OK;
 	std::string sResp;
-	char cmd[32];
 
 	if(m_nDebugLevel >= 2) {
 		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] Called. dRate=" << dRate << std::endl;
 		m_sLogFile.flush();
 	}
 
-	snprintf(cmd, sizeof(cmd), ":Rg%.2f#", dRate);
-	nErr = sendCommand(cmd, sResp);
+	std::ostringstream oss;
+	oss << std::fixed << std::setprecision(2) << ":Rg" << dRate << "#";
+	std::string cmd = oss.str();
+	// :Rg has no response.
+	nErr = sendCommand(cmd, sResp, MAX_TIMEOUT, SHORT_RESPONSE, 0);
 	if(nErr) {
 		if(m_nDebugLevel >= 1) {
 			m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] " << cmd << " ERROR " << nErr << std::endl;
@@ -836,7 +896,7 @@ int ZWOMount::getflipHourAngle(double &dHourAngle)
 		m_sLogFile.flush();
 	}
 
-	nErr = sendCommand(":GTa#", sResp);
+	nErr = getMeridianResponse(sResp, false);
 	if(nErr) {
 		if(m_nDebugLevel >= 1) {
 			m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] :GTa# ERROR : " << nErr << " , sResp : " << sResp << std::endl;
@@ -883,10 +943,28 @@ int ZWOMount::getRateName(int nZeroBasedIndex, std::string &sOut)
 		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] Called. nZeroBasedIndex=" << nZeroBasedIndex << std::endl;
 		m_sLogFile.flush();
 	}
+	if(nZeroBasedIndex == pulseGuideRateIndex()) {
+		sOut = "Pulse guide (ZWO rate)";
+		if(m_nDebugLevel >= 2) {
+			m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] sOut=" << sOut << std::endl;
+			m_sLogFile.flush();
+		}
+		return PLUGIN_OK;
+	}
 	if(nZeroBasedIndex < 0 || nZeroBasedIndex >= (int)s_ZWOSlewRateNames.size())
 		return PLUGIN_ERROR;
 	sOut = s_ZWOSlewRateNames[nZeroBasedIndex];
 	return PLUGIN_OK;
+}
+
+int ZWOMount::getNbSlewRates()
+{
+	int nRates = (int)s_ZWOSlewRateNames.size() + 1; // + firmware pulse guide
+	if(m_nDebugLevel >= 2) {
+		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] Called. nRates=" << nRates << std::endl;
+		m_sLogFile.flush();
+	}
+	return nRates;
 }
 
 // ZWO GOTO always runs at firmware-fixed maximum speed.
@@ -902,6 +980,8 @@ int ZWOMount::startSlewTo(double dRa, double dDec)
 		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] Called. dRa=" << dRa << " dDec=" << dDec << std::endl;
 		m_sLogFile.flush();
 	}
+	invalidateSlewRateCache(__func__); // firmware may change the move speed during this operation
+	cancelDeferredPulses(__func__);
 
 	nErr = isAligned(bAligned);
 	if(nErr)

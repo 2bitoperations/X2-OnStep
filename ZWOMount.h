@@ -31,18 +31,29 @@ public:
 	int homeMount() override;
 	int isHomingDone(bool &bIsHomed) override;
 	int getRateName(int nZeroBasedIndex, std::string &sOut) override;
+	// Rates 0-9 are :R0#..:R9#; one extra index selects firmware pulse guiding (:Mg).
+	int getNbSlewRates() override;
+	int pulseGuideRateIndex() const override { return PLUGIN_NB_SLEW_SPEEDS; }
 	int startSlewTo(double dRa, double dDec) override;
 
 	bool supportsDriverSlewsToParkPosition() const override { return false; }
 	bool supportsFindHome() const override { return true; }
 	bool supportsMotorStatus() const override { return true; }
 	bool isZWOVariant() const override { return true; }
+	// USB serial: no inter-command gap needed.
+	bool useFastMotionCommands() const override { return true; }
+	int interCommandWaitMs() const override { return 0; }
 
 private:
 	// Persistent parked flag — not reset by getStatus() which never sees 'P' in :GU# on ZWO.
 	// Set true by finalizepark(), false by gotoPark() and unPark().
 	// getAtPark() falls back to this when :Gps# returns empty.
 	bool m_bZWOParked = false;
+
+	// :GTa# cache: only changes via setMeridianConfig(), but TSX polls it constantly.
+	bool        m_bMeridianRespCached = false;
+	std::string m_sMeridianResp;
+	int         getMeridianResponse(std::string &sResp, bool bForceRefresh);
 };
 
 #endif // __ZWOMount__

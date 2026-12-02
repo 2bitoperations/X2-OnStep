@@ -102,7 +102,9 @@ X2Mount::~X2Mount()
 
 int X2Mount::queryAbstraction(const char* pszName, void** ppVal)
 {
-	m_pMount->log("[queryAbstraction] queried for: " + std::string(pszName));
+	// Polled ~10x/s.
+	if(m_nDebugLevel >= 3)
+		m_pMount->log("[queryAbstraction] queried for: " + std::string(pszName));
 	*ppVal = NULL;
 
 	if (!strcmp(pszName, SyncMountInterface_Name))
@@ -133,8 +135,6 @@ int X2Mount::queryAbstraction(const char* pszName, void** ppVal)
 		*ppVal = dynamic_cast<SerialPortParams2Interface*>(this);
 	else if (!strcmp(pszName, DriverSlewsToParkPositionInterface_Name) && m_pMount->supportsDriverSlewsToParkPosition())
 		*ppVal = dynamic_cast<DriverSlewsToParkPositionInterface*>(this);
-	else if (!strcmp(pszName, "DirectGuideInterface"))
-		*ppVal = dynamic_cast<DirectGuideInterface*>(this);
 	else if (!strcmp(pszName, "FindHomeInterface") && m_pMount->supportsFindHome())
 		*ppVal = static_cast<FindHomeInterface*>(this);
 	else if (!strcmp(pszName, "MotorStatusInterface") && m_pMount->supportsMotorStatus())
@@ -148,15 +148,24 @@ int X2Mount::queryAbstraction(const char* pszName, void** ppVal)
 int X2Mount::startOpenLoopMove(const MountDriverInterface::MoveDir& Dir, const int& nRateIndex)
 {
 	int nErr = SB_OK;
+	// Timestamp before the mutex so contention doesn't skew the pulse.
+	std::chrono::steady_clock::time_point tStart = std::chrono::steady_clock::now();
 	if(!m_bLinked)
 		return ERR_NOLINK;
 
 	X2MutexLocker ml(GetMutex());
 
+	if(m_nDebugLevel >= 2)
+		m_pMount->log("[startOpenLoopMove] Called. Dir=" + std::to_string((int)Dir) + " nRateIndex=" + std::to_string(nRateIndex));
 
 	m_CurrentRateIndex = nRateIndex;
-	nErr = m_pMount->startOpenLoopMove(Dir, nRateIndex);
+	if(m_pMount->isPulseGuideRateIndex(nRateIndex))
+		nErr = m_pMount->startDeferredPulse(Dir, tStart);
+	else
+		nErr = m_pMount->startOpenLoopMove(Dir, nRateIndex);
 	if(nErr) {
+		if(m_nDebugLevel >= 1)
+			m_pMount->log("[startOpenLoopMove] error " + std::to_string(nErr));
 		return ERR_CMDFAILED;
 	}
 	return SB_OK;
@@ -165,16 +174,41 @@ int X2Mount::startOpenLoopMove(const MountDriverInterface::MoveDir& Dir, const i
 int X2Mount::endOpenLoopMove(void)
 {
 	int nErr = SB_OK;
+	int nWaitMs = 0;
+	std::chrono::steady_clock::time_point tStop = std::chrono::steady_clock::now();
 	if(!m_bLinked)
 		return ERR_NOLINK;
 
-	X2MutexLocker ml(GetMutex());
-
-	nErr = m_pMount->stopOpenLoopMove();
-	if(nErr) {
-		return ERR_CMDFAILED;
+	{
+		X2MutexLocker ml(GetMutex());
+		if(m_nDebugLevel >= 2)
+			m_pMount->log("[endOpenLoopMove] Called.");
+		m_pMount->stopDeferredPulses(tStop);
+		nErr = m_pMount->stopOpenLoopMove();
+		if(nErr) {
+			if(m_nDebugLevel >= 1)
+				m_pMount->log("[endOpenLoopMove] stopOpenLoopMove error " + std::to_string(nErr));
+			m_pMount->cancelDeferredPulses("endOpenLoopMove");
+			return ERR_CMDFAILED;
+		}
 	}
-	return nErr;
+
+	// Send pulses one at a time and wait for each to finish; mutex released while waiting.
+	while(true) {
+		{
+			X2MutexLocker ml(GetMutex());
+			nErr = m_pMount->sendNextDeferredPulse(nWaitMs);
+		}
+		if(nErr) {
+			if(m_nDebugLevel >= 1)
+				m_pMount->log("[endOpenLoopMove] sendNextDeferredPulse error " + std::to_string(nErr));
+			return ERR_CMDFAILED;
+		}
+		if(nWaitMs <= 0)
+			break;
+		std::this_thread::sleep_for(std::chrono::milliseconds(nWaitMs + PULSE_GUIDE_SETTLE_MS));
+	}
+	return SB_OK;
 }
 
 int X2Mount::rateCountOpenLoopMove(void) const
@@ -207,64 +241,23 @@ int X2Mount::rateIndexOpenLoopMove(void)
 
 int X2Mount::useOpenLoopMoveInterface(int& nGuideRateIndex, OpenLoopMoveInterface** pOLSI)
 {
-	nGuideRateIndex = m_GuideRateIndex;
+	nGuideRateIndex = guideRateIndexForTsx();
+	if(m_nDebugLevel >= 2)
+		m_pMount->log("[useOpenLoopMoveInterface] m_GuideRateIndex=" + std::to_string(m_GuideRateIndex) + " nGuideRateIndex=" + std::to_string(nGuideRateIndex));
 	return queryAbstraction(OpenLoopMoveInterface_Name, (void**)pOLSI);
 }
 
-// --- DirectGuideInterface ---
-
-int X2Mount::directGuideMoveTelescope(const double& dRA, const double& dDec)
+// Dropdown: 0.25x, 0.5x, 1x (OLM 0-2), plus "Pulse guide" on mounts that support it.
+#define GUIDE_COMBO_PULSE_INDEX 3
+int X2Mount::guideRateIndexForTsx() const
 {
-	int nErr = SB_OK;
-	if(!m_bLinked)
-		return ERR_NOLINK;
-
-	X2MutexLocker ml(GetMutex());
-
-	// Convert dRA and dDec (arcseconds) into pulse duration (milliseconds)
-	// Base guide rate in arcsec/sec
-	double siderealArcsecPerSec = 15.04106858;
-	double guideArcsecPerSec = m_dZWOGuideRate * siderealArcsecPerSec;
-	if (guideArcsecPerSec == 0.0)
-		return ERR_CMDFAILED;
-
-	int raMs = std::abs(dRA) / guideArcsecPerSec * 1000.0;
-	int decMs = std::abs(dDec) / guideArcsecPerSec * 1000.0;
-
-	// Send RA pulse
-	if (raMs > 0) {
-		std::string dir = (dRA > 0) ? "e" : "w";
-		nErr = m_pMount->startPulseGuide(dir, raMs);
-		if (nErr) return nErr;
-	}
-
-	// Send DEC pulse
-	if (decMs > 0) {
-		std::string dir = (dDec > 0) ? "n" : "s";
-		nErr = m_pMount->startPulseGuide(dir, decMs);
-		if (nErr) return nErr;
-	}
-
-	return SB_OK;
-}
-
-int X2Mount::directGuideAbort()
-{
-	if(!m_bLinked)
-		return ERR_NOLINK;
-
-	X2MutexLocker ml(GetMutex());
-	return m_pMount->Abort();
-}
-
-bool X2Mount::directGuideAsynchronous()
-{
-	return true;
-}
-
-int X2Mount::setDirectGuideAsynchronous(bool /* bAsync */)
-{
-	return SB_OK;
+	int nPulseIndex = m_pMount->pulseGuideRateIndex();
+	int nIndex = m_GuideRateIndex;
+	if(m_GuideRateIndex == GUIDE_COMBO_PULSE_INDEX)
+		nIndex = (nPulseIndex >= 0) ? nPulseIndex : 2; // pulse not supported: fall back to 1x
+	if(m_nDebugLevel >= 2)
+		m_pMount->log("[guideRateIndexForTsx] Called. m_GuideRateIndex=" + std::to_string(m_GuideRateIndex) + " -> " + std::to_string(nIndex));
+	return nIndex;
 }
 
 // --- FindHomeInterface ---
@@ -434,6 +427,16 @@ int X2Mount::execModalSettingsDialog(void)
 	dx->setCurrentIndex("comboBox_parkPosition", m_nParkPosIndex);
 
 	dx->setEnabled("comboBox_guideRate", true);
+	if(m_pMount->pulseGuideRateIndex() >= 0) {
+		dx->comboBoxAppendString("comboBox_guideRate", "Pulse guide (ZWO rate below)");
+		dx->setPropertyString("comboBox_guideRate", "toolTip", "Speed TheSkyX uses when it autoguides through the mount.\n"
+			"Pulse guide: the mount's own timed pulse command (:Mg) at the ZWO pulse guide rate below. Recommended.\n"
+			"0.25x / 0.5x: do not use on ZWO. The firmware stops RA tracking during sub-sidereal moves,\n"
+			"so East and West both push the star the same way and calibration fails.\n"
+			"Recalibrate the autoguider after changing this.");
+	}
+	else if(m_GuideRateIndex == GUIDE_COMBO_PULSE_INDEX)
+		m_GuideRateIndex = 2;
 	dx->setCurrentIndex("comboBox_guideRate", m_GuideRateIndex);
 
 	if (m_pMount->isZWOVariant()) {
@@ -454,9 +457,8 @@ int X2Mount::execModalSettingsDialog(void)
 			dx->setText("label_zwoProductValue",  "Not connected");
 			dx->setText("label_zwoHomedValue",    "Not connected");
 		}
-		// ZWO guide rate
+		// ZWO guide rate (value is set below, after the live read from the mount)
 		dx->setEnabled("spinBox_zwoGuideRate", true);
-		dx->setPropertyDouble("spinBox_zwoGuideRate", "value", m_dZWOGuideRate);
 		// ZWO always syncs on connect — time/location section not needed
 		dx->setPropertyInt("groupBox_timeLocation", "visible", 0);
 		// Connection speed is fixed at 9600 for ZWO — hide the selector
@@ -481,6 +483,7 @@ int X2Mount::execModalSettingsDialog(void)
 			m_pMount->getHeightLimits(bIgnored, m_nZWOHeightLimitUpper, m_nZWOHeightLimitLower);
 			m_pMount->getMeridianConfig(m_nZWOMeridianTrack, m_nZWOMeridianSlew);
 		}
+		dx->setPropertyDouble("spinBox_zwoGuideRate", "value", m_dZWOGuideRate);
 		dx->setChecked("checkBox_zwoHeightLimitsEnabled", m_bZWOHeightLimitsEnabled ? 1 : 0);
 		dx->setPropertyInt("spinBox_zwoHeightLimitUpper", "value", m_nZWOHeightLimitUpper);
 		dx->setPropertyInt("spinBox_zwoHeightLimitLower", "value", m_nZWOHeightLimitLower);

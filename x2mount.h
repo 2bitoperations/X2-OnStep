@@ -62,15 +62,6 @@
 #define __CLASS_ATTRIBUTE__(x) __attribute__((visibility("default")))
 #endif
 
-class DirectGuideInterface {
-public:
-    virtual ~DirectGuideInterface() {}
-    virtual int directGuideMoveTelescope(const double& dRA, const double& dDec) = 0;
-    virtual int directGuideAbort() = 0;
-    virtual bool directGuideAsynchronous() = 0;
-    virtual int setDirectGuideAsynchronous(bool bAsync) = 0;
-};
-
 // FindHomeInterface — undocumented TSX interface, reverse-engineered from TheSkyX binary.
 //
 // TSX vtable layout (ARM64, 8-byte slots):
@@ -95,6 +86,9 @@ public:
 //   - Does NOT wait for findHomeLoop completion
 //   - Calls updateHomeStatus(1) before startFindHome, updateHomeStatus(0) after
 //     (but only if motorStatus2 returned true — otherwise skips second call)
+// IMPORTANT: Declaration order here determines vtable slot order and must match
+// TSX's compiled-in layout above exactly. Do NOT reorder, add, or remove virtual
+// methods — any change silently routes TSX calls to the wrong function.
 class FindHomeInterface {
 public:
     virtual ~FindHomeInterface() {}
@@ -162,6 +156,10 @@ public:
 //   address, not an output pointer. Writing u2 corrupts the thunk. (Bug 5)
 //
 // Must NOT issue serial commands — called at ~10Hz from status polls and findHomeLoop.
+//
+// IMPORTANT: Declaration order here determines vtable slot order and must match
+// TSX's compiled-in layout above exactly. Do NOT reorder, add, or remove virtual
+// methods — any change silently routes TSX calls to the wrong function.
 class MotorStatusInterface {
 public:
     virtual ~MotorStatusInterface() {}
@@ -183,7 +181,6 @@ class __CLASS_ATTRIBUTE__((weak,visibility("default"))) X2Mount : public MountDr
                         ,public DriverSlewsToParkPositionInterface
 						,public PulseGuideInterface2
 						,public FindHomeInterface
-						,public DirectGuideInterface
 						,public MotorStatusInterface
 {
 public:
@@ -268,12 +265,6 @@ public:
 
 	//PulseGuideInterface
 	virtual int useOpenLoopMoveInterface(int& nGuideRateIndex, OpenLoopMoveInterface** pOLSI);
-
-	// DirectGuideInterface
-	virtual int directGuideMoveTelescope(const double& dRA, const double& dDec);
-	virtual int directGuideAbort();
-	virtual bool directGuideAsynchronous();
-	virtual int setDirectGuideAsynchronous(bool bAsync);
 
 	// FindHomeInterface
 	virtual int startFindHome();
@@ -371,7 +362,8 @@ private:
 	bool 	m_bStopTrackingOnDisconnect;
 	int		m_nPortSpeed;
 	int 	m_CurrentRateIndex;
-	int 	m_GuideRateIndex;
+	int 	m_GuideRateIndex;   // settings-dialog index; see guideRateIndexForTsx()
+	int		guideRateIndexForTsx() const;
 	double	m_dZWOGuideRate;
 
 	int 	m_nDebugLevel;
