@@ -1,5 +1,7 @@
-#include <cstdio>
 #include "ZWOMount.h"
+#include <cctype>
+#include <cstdio>
+#include <cstdlib>
 
 int ZWOMount::Connect(std::string sPort)
 {
@@ -227,8 +229,9 @@ int ZWOMount::isTrackingOn(bool &bTrackOn)
 
 	bTrackOn = false;
 
-	// ZWO uses :GAT# for tracking status rather than the 'n' flag in :GU#
-	// Response: 0 = not tracking, non-zero = tracking active
+	// ZWO uses :GAT# for tracking status rather than the 'n' flag in :GU#.
+	// Spec v2.1: "0#" = off, "1#" = on, "e<code>#" = tracking stopped abnormally
+	// (e.g. e8 = passed the meridian limit, e5 = below the horizon).
 	nErr = sendCommand(":GAT#", sResp);
 	if(nErr || sResp.empty()) {
 		// Fall back to cached state from last :GU# parse
@@ -240,13 +243,23 @@ int ZWOMount::isTrackingOn(bool &bTrackOn)
 		return PLUGIN_OK;
 	}
 
-	bTrackOn = (sResp[0] != '0');
-	m_bIsTracking = bTrackOn;
+	bTrackOn = (sResp[0] == '1');
+	if(sResp[0] == 'e' && sResp != m_sLastTrackingError) {
+		// Log once per distinct error; TSX polls this several times a second.
+		if(m_nDebugLevel >= 1) {
+			m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] tracking stopped by firmware, :GAT# error " << sResp.substr(1) << (sResp == "e8" ? " (meridian limit)" : "") << std::endl;
+			m_sLogFile.flush();
+		}
+	}
+	m_sLastTrackingError = (sResp[0] == 'e') ? sResp : std::string();
 
 	if(m_nDebugLevel >= 2) {
+		if(m_bIsTracking != bTrackOn)
+			m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] m_bIsTracking: " << (m_bIsTracking?"Yes":"No") << " -> " << (bTrackOn?"Yes":"No") << std::endl;
 		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] :GAT# response='" << sResp << "' bTrackOn=" << (bTrackOn?"Yes":"No") << std::endl;
 		m_sLogFile.flush();
 	}
+	m_bIsTracking = bTrackOn;
 
 	return PLUGIN_OK;
 }
@@ -255,18 +268,19 @@ int ZWOMount::getMeridianResponse(std::string &sResp, bool bForceRefresh)
 {
 	int nErr = PLUGIN_OK;
 
-	if(m_nDebugLevel >= 2) {
-		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] Called. bForceRefresh=" << (bForceRefresh?"Yes":"No") << " m_bMeridianRespCached=" << (m_bMeridianRespCached?"Yes":"No") << std::endl;
-		m_sLogFile.flush();
-	}
-
 	if(m_bMeridianRespCached && !bForceRefresh) {
 		sResp = m_sMeridianResp;
-		if(m_nDebugLevel >= 2) {
+		// TSX polls the limits several times a second: cached hits only at level 3.
+		if(m_nDebugLevel >= 3) {
 			m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] sResp='" << sResp << "' (cached)" << std::endl;
 			m_sLogFile.flush();
 		}
 		return PLUGIN_OK;
+	}
+
+	if(m_nDebugLevel >= 2) {
+		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] Called. bForceRefresh=" << (bForceRefresh?"Yes":"No") << " m_bMeridianRespCached=" << (m_bMeridianRespCached?"Yes":"No") << std::endl;
+		m_sLogFile.flush();
 	}
 
 	nErr = sendCommand(":GTa#", sResp);
@@ -278,6 +292,16 @@ int ZWOMount::getMeridianResponse(std::string &sResp, bool bForceRefresh)
 		return nErr;
 	}
 
+	bool bFlip, bTrack;
+	int nLimitDeg;
+	if(!parseMeridianResponse(sResp, bFlip, bTrack, nLimitDeg)) {
+		if(m_nDebugLevel >= 1) {
+			m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] :GTa# bad response '" << sResp << "'" << std::endl;
+			m_sLogFile.flush();
+		}
+		return PLUGIN_BAD_CMD_RESPONSE;
+	}
+
 	if(m_nDebugLevel >= 2) {
 		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] m_sMeridianResp: '" << m_sMeridianResp << "' -> '" << sResp << "'" << std::endl;
 		m_sLogFile.flush();
@@ -287,50 +311,55 @@ int ZWOMount::getMeridianResponse(std::string &sResp, bool bForceRefresh)
 	return PLUGIN_OK;
 }
 
+// :GTa# response "nnsnn": digit 1 = flip at limit, digit 2 = keep tracking past the meridian,
+// "snn" = signed limit in degrees past the meridian (spec v2.1: 0..15; negative = before it).
+bool ZWOMount::parseMeridianResponse(const std::string &sResp, bool &bFlip, bool &bTrack, int &nLimitDeg)
+{
+	if(sResp.size() != 5)
+		return false;
+	if((sResp[0] != '0' && sResp[0] != '1') || (sResp[1] != '0' && sResp[1] != '1'))
+		return false;
+	if((sResp[2] != '+' && sResp[2] != '-') || !isdigit((unsigned char)sResp[3]) || !isdigit((unsigned char)sResp[4]))
+		return false;
+	bFlip = (sResp[0] == '1');
+	bTrack = (sResp[1] == '1');
+	nLimitDeg = (sResp[3] - '0') * 10 + (sResp[4] - '0');
+	if(sResp[2] == '-')
+		nLimitDeg = -nLimitDeg;
+	return true;
+}
+
 int ZWOMount::getLimits(double &dHoursEast, double &dHoursWest)
 {
 	int nErr = PLUGIN_OK;
 	std::string sResp;
+	bool bFlip, bTrack;
+	int nLimitDeg = 0;
 
-	if(m_nDebugLevel >= 2) {
+	if(m_nDebugLevel >= 3) {
 		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] Called."<< std::endl;
 		m_sLogFile.flush();
 	}
 
+	dHoursEast = 6.0;
+	dHoursWest = 6.0;
+
 	nErr = getMeridianResponse(sResp, false);
 	if(nErr) {
 		if(m_nDebugLevel >= 1) {
-			m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] :GTa# ERROR : " << nErr << " , sResp : " << sResp << std::endl;
+			m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] :GTa# error " << nErr << std::endl;
 			m_sLogFile.flush();
 		}
-		dHoursEast = 6.0;
-		dHoursWest = 6.0;
 		return PLUGIN_OK;
 	}
 
-	try {
-		// ZWO :GTa# response format: nnsnn# — digits 3-5 are limit angle past meridian in degrees
-		if (sResp.length() >= 5) {
-			std::string sAngle = sResp.substr(2, 3);
-			double dLimitDeg = std::stod(sAngle);
-			double dLimitHours = dLimitDeg / 15.0;
-			
-			dHoursEast = dLimitHours;
-			dHoursWest = dLimitHours;
-		} else {
-			dHoursEast = 6.0;
-			dHoursWest = 6.0;
-		}
-	} catch (const std::exception& e) {
-		if(m_nDebugLevel >= 1) {
-			m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] :GTa# Parse exception : " << e.what() << std::endl;
-			m_sLogFile.flush();
-		}
-		dHoursEast = 6.0;
-		dHoursWest = 6.0;
+	if(parseMeridianResponse(sResp, bFlip, bTrack, nLimitDeg)) {
+		// Signed: negative = the mount stops before the meridian.
+		dHoursEast = nLimitDeg / 15.0;
+		dHoursWest = nLimitDeg / 15.0;
 	}
 
-	if(m_nDebugLevel >= 2) {
+	if(m_nDebugLevel >= 3) {
 		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] dHoursEast  : " << std::fixed << std::setprecision(8) << dHoursEast << std::endl;
 		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] dHoursWest  : " << std::fixed << std::setprecision(8) << dHoursWest << std::endl;
 		m_sLogFile.flush();
@@ -675,74 +704,139 @@ int ZWOMount::getHeightLimits(bool &bEnabled, int &nUpperDeg, int &nLowerDeg)
 		m_sLogFile.flush();
 	}
 
-	// Enable/disable state has no read-back command; caller uses INI-cached value.
-	bEnabled = false;
+	// Spec v2.1: :GLC# -> "0#"/"1#", :GLH# -> "nn#" (60-90), :GLL# -> "nn#" (0-30).
+	// Some firmware answers :GLH#/:GLL# with the local time ("08:19:02#"), so each reply must be
+	// exactly what the spec says. Returns PLUGIN_BAD_CMD_RESPONSE if any value can't be read.
+	nErr = sendCommand(":GLC#", sResp);
+	if(nErr)
+		return nErr;
+	if(sResp != "0" && sResp != "1") {
+		if(m_nDebugLevel >= 1) {
+			m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] :GLC# bad response '" << sResp << "'" << std::endl;
+			m_sLogFile.flush();
+		}
+		return PLUGIN_BAD_CMD_RESPONSE;
+	}
+	bEnabled = (sResp == "1");
 
 	nErr = sendCommand(":GLH#", sResp);
-	if(nErr || sResp.empty()) {
-		nUpperDeg = 90;
-	} else {
-		try { nUpperDeg = std::stoi(sResp); }
-		catch (...) { nUpperDeg = 90; }
+	if(nErr)
+		return nErr;
+	if(!parseHeightLimit(sResp, ZWO_HEIGHT_UPPER_MIN, ZWO_HEIGHT_UPPER_MAX, nUpperDeg)) {
+		if(m_nDebugLevel >= 1) {
+			m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] :GLH# bad response '" << sResp << "'" << std::endl;
+			m_sLogFile.flush();
+		}
+		return PLUGIN_BAD_CMD_RESPONSE;
 	}
 
 	nErr = sendCommand(":GLL#", sResp);
-	if(nErr || sResp.empty()) {
-		nLowerDeg = 0;
-	} else {
-		try { nLowerDeg = std::stoi(sResp); }
-		catch (...) { nLowerDeg = 0; }
+	if(nErr)
+		return nErr;
+	if(!parseHeightLimit(sResp, ZWO_HEIGHT_LOWER_MIN, ZWO_HEIGHT_LOWER_MAX, nLowerDeg)) {
+		if(m_nDebugLevel >= 1) {
+			m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] :GLL# bad response '" << sResp << "'" << std::endl;
+			m_sLogFile.flush();
+		}
+		return PLUGIN_BAD_CMD_RESPONSE;
 	}
 
 	if(m_nDebugLevel >= 2) {
-		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] upper=" << nUpperDeg << " lower=" << nLowerDeg << std::endl;
+		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] bEnabled=" << (bEnabled?"Yes":"No") << " upper=" << nUpperDeg << " lower=" << nLowerDeg << std::endl;
 		m_sLogFile.flush();
 	}
 
+	return PLUGIN_OK;
+}
+
+// One or two digits, nothing else, within [nMin, nMax].
+bool ZWOMount::parseHeightLimit(const std::string &sResp, int nMin, int nMax, int &nDeg)
+{
+	if(sResp.empty() || sResp.size() > 2)
+		return false;
+	int nVal = 0;
+	for(char c : sResp) {
+		if(!isdigit((unsigned char)c))
+			return false;
+		nVal = nVal * 10 + (c - '0');
+	}
+	if(nVal < nMin || nVal > nMax)
+		return false;
+	nDeg = nVal;
+	return true;
+}
+
+// :STa, :SLE, :SLD, :SLH and :SLL reply with a bare "1" (ok) or "0" (rejected), no '#'.
+int ZWOMount::sendSetCommand(const std::string &sCmd)
+{
+	int nErr = PLUGIN_OK;
+	std::string sResp;
+
+	nErr = sendCommand(sCmd, sResp, MAX_TIMEOUT, SHORT_RESPONSE, 1);
+	if(nErr) {
+		if(m_nDebugLevel >= 1) {
+			m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] " << sCmd << " error " << nErr << std::endl;
+			m_sLogFile.flush();
+		}
+		return nErr;
+	}
+	if(sResp != "1") {
+		if(m_nDebugLevel >= 1) {
+			m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] " << sCmd << " rejected, response '" << sResp << "' error " << COMMAND_FAILED << std::endl;
+			m_sLogFile.flush();
+		}
+		return COMMAND_FAILED;
+	}
 	return PLUGIN_OK;
 }
 
 int ZWOMount::setHeightLimits(bool bEnable, int nUpperDeg, int nLowerDeg)
 {
 	int nErr = PLUGIN_OK;
-	std::string sResp;
+	int nFirstErr = PLUGIN_OK;
+
 	if(m_nDebugLevel >= 2) {
 		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] Called. bEnable=" << (bEnable?"Yes":"No") << " upper=" << nUpperDeg << " lower=" << nLowerDeg << std::endl;
 		m_sLogFile.flush();
 	}
 
-	nErr = sendCommand(bEnable ? ":SLE#" : ":SLD#", sResp, 0);
-	if(nErr == COMMAND_TIMEOUT) nErr = PLUGIN_OK;
+	// Spec v2.1 ranges: upper 60-90, lower 0-30. Never send anything outside them.
+	if(nUpperDeg < ZWO_HEIGHT_UPPER_MIN || nUpperDeg > ZWO_HEIGHT_UPPER_MAX || nLowerDeg < ZWO_HEIGHT_LOWER_MIN || nLowerDeg > ZWO_HEIGHT_LOWER_MAX) {
+		if(m_nDebugLevel >= 1) {
+			m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] out of range, nothing sent, error " << COMMAND_FAILED << std::endl;
+			m_sLogFile.flush();
+		}
+		return COMMAND_FAILED;
+	}
 
+	// Set the values before enabling so the mount never enforces a half-updated pair.
 	{
 		std::ostringstream oss;
 		oss << ":SLH" << std::setw(2) << std::setfill('0') << nUpperDeg << "#";
-		nErr = sendCommand(oss.str(), sResp);
+		nErr = sendSetCommand(oss.str());
+		if(nErr && !nFirstErr)
+			nFirstErr = nErr;
 	}
-	if(nErr && m_nDebugLevel >= 1) {
-		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] :SLH error " << nErr << std::endl;
-		m_sLogFile.flush();
-	}
-
 	{
 		std::ostringstream oss;
 		oss << ":SLL" << std::setw(2) << std::setfill('0') << nLowerDeg << "#";
-		nErr = sendCommand(oss.str(), sResp);
+		nErr = sendSetCommand(oss.str());
+		if(nErr && !nFirstErr)
+			nFirstErr = nErr;
 	}
-	if(nErr && m_nDebugLevel >= 1) {
-		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] :SLL error " << nErr << std::endl;
-		m_sLogFile.flush();
-	}
+	nErr = sendSetCommand(bEnable ? ":SLE#" : ":SLD#");
+	if(nErr && !nFirstErr)
+		nFirstErr = nErr;
 
 	if(m_nDebugLevel >= 2) {
-		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] enabled=" << bEnable << " upper=" << nUpperDeg << " lower=" << nLowerDeg << std::endl;
+		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] nErr=" << nFirstErr << std::endl;
 		m_sLogFile.flush();
 	}
 
-	return PLUGIN_OK;
+	return nFirstErr;
 }
 
-int ZWOMount::getMeridianConfig(int &nTrackPastDeg, int &nSlewPastDeg)
+int ZWOMount::getMeridianConfig(bool &bFlip, bool &bTrack, int &nLimitDeg)
 {
 	int nErr = PLUGIN_OK;
 	std::string sResp;
@@ -752,67 +846,69 @@ int ZWOMount::getMeridianConfig(int &nTrackPastDeg, int &nSlewPastDeg)
 		m_sLogFile.flush();
 	}
 
-	nErr = getMeridianResponse(sResp, true); // settings dialog: read live
-	if(nErr || sResp.length() < 5) {
-		nTrackPastDeg = 0;
-		nSlewPastDeg = 0;
-		return PLUGIN_OK;
-	}
-
-	try {
-		// ZWO :GTa# response: nnsnn# — first nn = two single-bit flags (digit1=flip, digit2=continue-tracking),
-		// snn = signed slew limit angle in degrees (0..15). We store nn as an opaque int so the round-trip
-		// through setMeridianConfig (:STa%02d%+03d#) preserves the flags exactly.
-		nTrackPastDeg = std::stoi(sResp.substr(0, 2));
-		nSlewPastDeg  = std::stoi(sResp.substr(2, 3));
-	} catch (...) {
-		nTrackPastDeg = 0;
-		nSlewPastDeg  = 0;
-	}
+	nErr = getMeridianResponse(sResp, true); // read live
+	if(nErr)
+		return nErr;
+	if(!parseMeridianResponse(sResp, bFlip, bTrack, nLimitDeg))
+		return PLUGIN_BAD_CMD_RESPONSE;
 
 	if(m_nDebugLevel >= 2) {
-		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] track=" << nTrackPastDeg << " slew=" << nSlewPastDeg << std::endl;
+		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] bFlip=" << (bFlip?"Yes":"No") << " bTrack=" << (bTrack?"Yes":"No") << " nLimitDeg=" << nLimitDeg << std::endl;
 		m_sLogFile.flush();
 	}
 
 	return PLUGIN_OK;
 }
 
-int ZWOMount::setMeridianConfig(int nTrackPastDeg, int nSlewPastDeg)
+int ZWOMount::setMeridianConfig(bool bFlip, bool bTrack, int nLimitDeg)
 {
 	int nErr = PLUGIN_OK;
 	std::string sResp;
 
 	if(m_nDebugLevel >= 2) {
-		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] Called. track=" << nTrackPastDeg << " slew=" << nSlewPastDeg << std::endl;
+		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] Called. bFlip=" << (bFlip?"Yes":"No") << " bTrack=" << (bTrack?"Yes":"No") << " nLimitDeg=" << nLimitDeg << std::endl;
 		m_sLogFile.flush();
 	}
 
-	// :STannsnn# — nn = two single-bit flags (digit1=flip, digit2=continue-tracking), snn = signed slew limit angle (0..15 degrees past meridian)
-	std::ostringstream oss;
-	oss << ":STa"
-	    << std::setw(2) << std::setfill('0') << nTrackPastDeg
-	    << std::showpos << std::internal << std::setw(3) << std::setfill('0') << nSlewPastDeg
-	    << "#";
-	std::string cmd = oss.str();
-	nErr = sendCommand(cmd, sResp);
-	if(nErr && m_nDebugLevel >= 1) {
-		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] :STa error " << nErr << std::endl;
-		m_sLogFile.flush();
+	// :STannsnn# (spec v2.1): digit 1 = flip at the limit, digit 2 = keep tracking past the meridian
+	// (0 = stop 1 deg past it), snn = signed limit, 0..15 deg past the meridian (negative = before).
+	if(nLimitDeg < ZWO_MERIDIAN_LIMIT_MIN || nLimitDeg > ZWO_MERIDIAN_LIMIT_MAX) {
+		if(m_nDebugLevel >= 1) {
+			m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] nLimitDeg out of range, nothing sent, error " << COMMAND_FAILED << std::endl;
+			m_sLogFile.flush();
+		}
+		return COMMAND_FAILED;
 	}
-	// Clear the :GTa# cache even if :STa failed.
+
+	std::ostringstream oss;
+	oss << ":STa" << (bFlip ? '1' : '0') << (bTrack ? '1' : '0')
+	    << (nLimitDeg < 0 ? '-' : '+') << std::setw(2) << std::setfill('0') << std::abs(nLimitDeg) << "#";
+	nErr = sendSetCommand(oss.str());
+
+	// Read back (also refreshes the :GTa# cache) even if :STa failed.
 	if(m_nDebugLevel >= 2) {
 		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] m_bMeridianRespCached: " << (m_bMeridianRespCached?"Yes":"No") << " -> No" << std::endl;
 		m_sLogFile.flush();
 	}
 	m_bMeridianRespCached = false;
+	if(getMeridianResponse(sResp, true) == PLUGIN_OK) {
+		std::string sExpected = oss.str().substr(4, 5);
+		if(sResp != sExpected) {
+			if(m_nDebugLevel >= 1) {
+				m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] :GTa# read back '" << sResp << "', expected '" << sExpected << "', error " << COMMAND_FAILED << std::endl;
+				m_sLogFile.flush();
+			}
+			if(!nErr)
+				nErr = COMMAND_FAILED;
+		}
+	}
 
 	if(m_nDebugLevel >= 2) {
-		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] cmd='" << cmd << "'" << std::endl;
+		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] nErr=" << nErr << std::endl;
 		m_sLogFile.flush();
 	}
 
-	return PLUGIN_OK;
+	return nErr;
 }
 
 int ZWOMount::getGuideRate(double &dRate)
@@ -890,40 +986,30 @@ int ZWOMount::getflipHourAngle(double &dHourAngle)
 {
 	int nErr = PLUGIN_OK;
 	std::string sResp;
+	bool bFlip, bTrack;
+	int nLimitDeg = 0;
 
-	if(m_nDebugLevel >= 2) {
+	if(m_nDebugLevel >= 3) {
 		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] Called."<< std::endl;
 		m_sLogFile.flush();
 	}
 
+	dHourAngle = 0.0;
+
 	nErr = getMeridianResponse(sResp, false);
 	if(nErr) {
 		if(m_nDebugLevel >= 1) {
-			m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] :GTa# ERROR : " << nErr << " , sResp : " << sResp << std::endl;
+			m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] :GTa# error " << nErr << std::endl;
 			m_sLogFile.flush();
 		}
-		dHourAngle = 0.0;
 		return PLUGIN_OK;
 	}
 
-	try {
-		// ZWO :GTa# response format: nnsnn# — digits 3-5 are limit angle past meridian in degrees
-		if (sResp.length() >= 5) {
-			std::string sAngle = sResp.substr(2, 3);
-			double dLimitDeg = std::stod(sAngle);
-			dHourAngle = std::fabs(dLimitDeg) / 15.0;
-		} else {
-			dHourAngle = 0.0;
-		}
-	} catch (const std::exception& e) {
-		if(m_nDebugLevel >= 1) {
-			m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] :GTa# Parse exception : " << e.what() << std::endl;
-			m_sLogFile.flush();
-		}
-		dHourAngle = 0.0;
-	}
+	// Signed like getLimits(): hour angle past the meridian where the mount stops (or flips).
+	if(parseMeridianResponse(sResp, bFlip, bTrack, nLimitDeg))
+		dHourAngle = nLimitDeg / 15.0;
 
-	if(m_nDebugLevel >= 2) {
+	if(m_nDebugLevel >= 3) {
 		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] dHourAngle  : " << std::fixed << std::setprecision(8) << dHourAngle << std::endl;
 		m_sLogFile.flush();
 	}

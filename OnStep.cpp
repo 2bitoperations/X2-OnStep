@@ -217,6 +217,8 @@ int OnStep::sendCommand(const std::string sCmd, std::string &sResp, int nTimeout
 	}
 
 	
+	checkLogSize();
+
 	nErr = m_pSerx->bytesWaitingRx(nBytesWaiting);
 	if(nBytesWaiting) {
 	if(m_nDebugLevel >= 2) {
@@ -1026,7 +1028,8 @@ int OnStep::getflipHourAngle(double &dHourAngle)
 		}
 	}
 
-	dHourAngle = dWest;
+	// X2's flipHourAngle() returns this unchanged; OnStep reports it as a negative hour angle.
+	dHourAngle = -dWest;
 	
 	if(m_nDebugLevel >= 2) {
 	m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] dHourAngle  : " << std::fixed << std::setprecision(8) << dHourAngle << std::endl;
@@ -2546,17 +2549,7 @@ void OnStep::setDebugLevel(int nLevel)
 {
 	if(nLevel > 0 && !m_sLogFile.is_open()) {
 		// Append so a plugin reload keeps the previous session; rotate when too big.
-		bool bRotated = false;
-		std::ifstream fExisting(m_sLogfilePath, std::ios::in | std::ios::binary | std::ios::ate);
-		if(fExisting.is_open()) {
-			std::streamoff nSize = fExisting.tellg();
-			fExisting.close();
-			if(nSize > (std::streamoff)MAX_LOG_FILE_SIZE) {
-				std::string sOldLog = m_sLogfilePath.substr(0, m_sLogfilePath.size() - 4) + ".old.txt";
-				std::remove(sOldLog.c_str());
-				bRotated = (std::rename(m_sLogfilePath.c_str(), sOldLog.c_str()) == 0);
-			}
-		}
+		bool bRotated = rotateLogIfTooBig();
 		m_sLogFile.open(m_sLogfilePath, std::ios::out | std::ios::app);
 		if(m_sLogFile.is_open()) {
 			m_sLogFile << std::endl << "["<<getTimeStamp()<<"]"<< " [setDebugLevel] ===== Log opened (level " << nLevel << ")" << (bRotated?", previous log rotated":"") << " =====" << std::endl;
@@ -2570,6 +2563,45 @@ void OnStep::setDebugLevel(int nLevel)
 	if(m_nDebugLevel >= 2 && m_sLogFile.is_open()) {
 		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [setDebugLevel] Debug level set to " << m_nDebugLevel << std::endl;
 		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [OnStep] Version " << std::fixed << std::setprecision(2) << PLUGIN_VERSION << " build " << __DATE__ << " " << __TIME__ << std::endl;
+		m_sLogFile.flush();
+	}
+}
+
+// Renames OnStepLog.txt to OnStepLog.old.txt when it exceeds MAX_LOG_FILE_SIZE.
+// The log file must be closed by the caller.
+bool OnStep::rotateLogIfTooBig()
+{
+	std::ifstream fExisting(m_sLogfilePath, std::ios::in | std::ios::binary | std::ios::ate);
+	if(!fExisting.is_open())
+		return false;
+	std::streamoff nSize = fExisting.tellg();
+	fExisting.close();
+	if(nSize <= (std::streamoff)MAX_LOG_FILE_SIZE)
+		return false;
+	std::string sOldLog = m_sLogfilePath.substr(0, m_sLogfilePath.size() - 4) + ".old.txt";
+	std::remove(sOldLog.c_str());
+	return (std::rename(m_sLogfilePath.c_str(), sOldLog.c_str()) == 0);
+}
+
+// TSX polls several times a second, so a single session can outgrow MAX_LOG_FILE_SIZE.
+// Called from sendCommand(); checks the size every LOG_SIZE_CHECK_INTERVAL calls.
+void OnStep::checkLogSize()
+{
+	if(!m_sLogFile.is_open())
+		return;
+	if(++m_nLogSizeCheckCount < LOG_SIZE_CHECK_INTERVAL)
+		return;
+	m_nLogSizeCheckCount = 0;
+
+	std::streamoff nSize = m_sLogFile.tellp();
+	if(nSize >= 0 && nSize <= (std::streamoff)MAX_LOG_FILE_SIZE)
+		return;
+
+	m_sLogFile.close();
+	bool bRotated = rotateLogIfTooBig();
+	m_sLogFile.open(m_sLogfilePath, std::ios::out | std::ios::app);
+	if(m_sLogFile.is_open()) {
+		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] ===== Log reopened (level " << m_nDebugLevel << ")" << (bRotated?", previous log rotated":"") << " =====" << std::endl;
 		m_sLogFile.flush();
 	}
 }

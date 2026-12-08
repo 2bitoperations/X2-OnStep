@@ -20,6 +20,11 @@ including branches and tags.** Do not assume permission to push—always verify 
   Delegates to `OnStep` instance via `m_OnStep`. All methods acquire `X2MutexLocker`.
 - **`main.h/cpp`** — Plugin factory. `sbPlugInFactory2` creates `X2Mount` instances.
 
+### Protocol references
+
+ZWO AM-series command spec (v2.1) and other drivers' implementations are in `docs/` (see `docs/README.md`).
+Check ZWO command formats and reply framing there before changing `ZWOMount`.
+
 ### Key dependencies
 
 - TheSkyX X2 SDK: `../../licensedinterfaces/` (relative path, not in this repo)

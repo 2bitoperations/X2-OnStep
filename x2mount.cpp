@@ -30,11 +30,14 @@ X2Mount::X2Mount(const char* pszDriverSelection,
 
 	m_nParkPosIndex = 0;
 
+	m_bZWOHeightConfigured = false;
 	m_bZWOHeightLimitsEnabled = false;
-	m_nZWOHeightLimitUpper = 90;
-	m_nZWOHeightLimitLower = 0;
-	m_nZWOMeridianTrack = 0;
-	m_nZWOMeridianSlew = 0;
+	m_nZWOHeightLimitUpper = ZWO_HEIGHT_UPPER_MAX;
+	m_nZWOHeightLimitLower = ZWO_HEIGHT_LOWER_MIN;
+	m_bZWOMeridianConfigured = false;
+	m_bZWOMeridianFlip = false;
+	m_bZWOMeridianTrack = false;
+	m_nZWOMeridianLimit = 0;
 
 	std::string sSelection(pszDriverSelection);
 	if(sSelection.find("ZWO") != std::string::npos)
@@ -62,11 +65,8 @@ X2Mount::X2Mount(const char* pszDriverSelection,
 		m_pMount->setDebugLevel(m_nDebugLevel);
 		m_pMount->log(std::string("pszDriverSelection = '") + sSelection + "'");
 
-		m_bZWOHeightLimitsEnabled = (m_pIniUtil->readInt(PARENT_KEY, CHILD_KEY_ZWO_HEIGHT_ENABLED, 0) != 0);
-		m_nZWOHeightLimitUpper = m_pIniUtil->readInt(PARENT_KEY, CHILD_KEY_ZWO_HEIGHT_UPPER, 90);
-		m_nZWOHeightLimitLower = m_pIniUtil->readInt(PARENT_KEY, CHILD_KEY_ZWO_HEIGHT_LOWER, 0);
-		m_nZWOMeridianTrack = m_pIniUtil->readInt(PARENT_KEY, CHILD_KEY_ZWO_MERIDIAN_TRACK, 0);
-		m_nZWOMeridianSlew  = m_pIniUtil->readInt(PARENT_KEY, CHILD_KEY_ZWO_MERIDIAN_SLEW, 0);
+		if(m_pMount->isZWOVariant())
+			readZWOLimitSettings();
 	}
 
 	m_pMount->setSyncLocationDataConnect(m_bSyncOnConnect);
@@ -476,19 +476,36 @@ int X2Mount::execModalSettingsDialog(void)
 		dx->setPropertyString("label_slewRate", "toolTip", "Speed used for N/S/E/W manual moves only.\nZWO GOTO always runs at maximum speed — this setting has no effect on GOTO slews.");
 		dx->setPropertyString("comboBox_slewRate", "toolTip", "Speed used for N/S/E/W manual moves only.\nZWO GOTO always runs at maximum speed — this setting has no effect on GOTO slews.");
 
-		// Read live values from mount if connected
+		// Limits: show the saved (INI) values. Only a group that was never saved is read from the
+		// mount, and only if the read is valid (some firmware answers :GLH#/:GLL# with the time).
 		if(m_bLinked) {
-			bool bIgnored;
 			m_pMount->getGuideRate(m_dZWOGuideRate);
-			m_pMount->getHeightLimits(bIgnored, m_nZWOHeightLimitUpper, m_nZWOHeightLimitLower);
-			m_pMount->getMeridianConfig(m_nZWOMeridianTrack, m_nZWOMeridianSlew);
+			if(!m_bZWOHeightConfigured) {
+				bool bEnabled;
+				int nUpper, nLower;
+				if(m_pMount->getHeightLimits(bEnabled, nUpper, nLower) == PLUGIN_OK) {
+					m_bZWOHeightLimitsEnabled = bEnabled;
+					m_nZWOHeightLimitUpper = nUpper;
+					m_nZWOHeightLimitLower = nLower;
+				}
+			}
+			if(!m_bZWOMeridianConfigured) {
+				bool bFlip, bTrack;
+				int nLimit;
+				if(m_pMount->getMeridianConfig(bFlip, bTrack, nLimit) == PLUGIN_OK) {
+					m_bZWOMeridianFlip = bFlip;
+					m_bZWOMeridianTrack = bTrack;
+					m_nZWOMeridianLimit = nLimit;
+				}
+			}
 		}
 		dx->setPropertyDouble("spinBox_zwoGuideRate", "value", m_dZWOGuideRate);
 		dx->setChecked("checkBox_zwoHeightLimitsEnabled", m_bZWOHeightLimitsEnabled ? 1 : 0);
 		dx->setPropertyInt("spinBox_zwoHeightLimitUpper", "value", m_nZWOHeightLimitUpper);
 		dx->setPropertyInt("spinBox_zwoHeightLimitLower", "value", m_nZWOHeightLimitLower);
-		dx->setPropertyInt("spinBox_zwoMeridianTrack", "value", m_nZWOMeridianTrack);
-		dx->setPropertyInt("spinBox_zwoMeridianSlew", "value", m_nZWOMeridianSlew);
+		dx->setChecked("checkBox_zwoMeridianFlip", m_bZWOMeridianFlip ? 1 : 0);
+		dx->setChecked("checkBox_zwoMeridianTrack", m_bZWOMeridianTrack ? 1 : 0);
+		dx->setPropertyInt("spinBox_zwoMeridianLimit", "value", m_nZWOMeridianLimit);
 		// Set Park button only useful when connected (mount must be at the desired park position)
 		dx->setEnabled("pushButton_zwoSetPark", m_bLinked);
 	} else {
@@ -542,23 +559,49 @@ int X2Mount::execModalSettingsDialog(void)
 			dx->propertyDouble("spinBox_zwoGuideRate", "value", m_dZWOGuideRate);
 			nErr |= m_pIniUtil->writeDouble(PARENT_KEY, CHILD_KEY_ZWO_GUIDE_RATE, m_dZWOGuideRate);
 
-			m_bZWOHeightLimitsEnabled = (dx->isChecked("checkBox_zwoHeightLimitsEnabled") == 1);
-			dx->propertyInt("spinBox_zwoHeightLimitUpper", "value", m_nZWOHeightLimitUpper);
-			dx->propertyInt("spinBox_zwoHeightLimitLower", "value", m_nZWOHeightLimitLower);
-			dx->propertyInt("spinBox_zwoMeridianTrack", "value", m_nZWOMeridianTrack);
-			dx->propertyInt("spinBox_zwoMeridianSlew", "value", m_nZWOMeridianSlew);
-
-			if(m_bLinked) {
+			if(m_bLinked)
 				m_pMount->setGuideRate(m_dZWOGuideRate);
-				m_pMount->setHeightLimits(m_bZWOHeightLimitsEnabled, m_nZWOHeightLimitUpper, m_nZWOHeightLimitLower);
-				m_pMount->setMeridianConfig(m_nZWOMeridianTrack, m_nZWOMeridianSlew);
+
+			// Save and send a limits group only if the user changed something in it.
+			bool bHeightEnabled = (dx->isChecked("checkBox_zwoHeightLimitsEnabled") == 1);
+			int nHeightUpper = m_nZWOHeightLimitUpper;
+			int nHeightLower = m_nZWOHeightLimitLower;
+			dx->propertyInt("spinBox_zwoHeightLimitUpper", "value", nHeightUpper);
+			dx->propertyInt("spinBox_zwoHeightLimitLower", "value", nHeightLower);
+			nHeightUpper = std::max(ZWO_HEIGHT_UPPER_MIN, std::min(ZWO_HEIGHT_UPPER_MAX, nHeightUpper));
+			nHeightLower = std::max(ZWO_HEIGHT_LOWER_MIN, std::min(ZWO_HEIGHT_LOWER_MAX, nHeightLower));
+			if(bHeightEnabled != m_bZWOHeightLimitsEnabled || nHeightUpper != m_nZWOHeightLimitUpper || nHeightLower != m_nZWOHeightLimitLower) {
+				if(m_nDebugLevel >= 2)
+					m_pMount->log("[execModalSettingsDialog] height limits: enabled " + std::to_string(m_bZWOHeightLimitsEnabled) + " -> " + std::to_string(bHeightEnabled) + ", upper " + std::to_string(m_nZWOHeightLimitUpper) + " -> " + std::to_string(nHeightUpper) + ", lower " + std::to_string(m_nZWOHeightLimitLower) + " -> " + std::to_string(nHeightLower));
+				m_bZWOHeightConfigured = true;
+				m_bZWOHeightLimitsEnabled = bHeightEnabled;
+				m_nZWOHeightLimitUpper = nHeightUpper;
+				m_nZWOHeightLimitLower = nHeightLower;
+				nErr |= m_pIniUtil->writeInt(PARENT_KEY, CHILD_KEY_ZWO_HEIGHT_ENABLED, m_bZWOHeightLimitsEnabled ? 1 : 0);
+				nErr |= m_pIniUtil->writeInt(PARENT_KEY, CHILD_KEY_ZWO_HEIGHT_UPPER, m_nZWOHeightLimitUpper);
+				nErr |= m_pIniUtil->writeInt(PARENT_KEY, CHILD_KEY_ZWO_HEIGHT_LOWER, m_nZWOHeightLimitLower);
+				if(m_bLinked && m_pMount->setHeightLimits(m_bZWOHeightLimitsEnabled, m_nZWOHeightLimitUpper, m_nZWOHeightLimitLower) && m_nDebugLevel >= 1)
+					m_pMount->log("[execModalSettingsDialog] setHeightLimits error");
 			}
 
-			nErr |= m_pIniUtil->writeInt(PARENT_KEY, CHILD_KEY_ZWO_HEIGHT_ENABLED, m_bZWOHeightLimitsEnabled ? 1 : 0);
-			nErr |= m_pIniUtil->writeInt(PARENT_KEY, CHILD_KEY_ZWO_HEIGHT_UPPER, m_nZWOHeightLimitUpper);
-			nErr |= m_pIniUtil->writeInt(PARENT_KEY, CHILD_KEY_ZWO_HEIGHT_LOWER, m_nZWOHeightLimitLower);
-			nErr |= m_pIniUtil->writeInt(PARENT_KEY, CHILD_KEY_ZWO_MERIDIAN_TRACK, m_nZWOMeridianTrack);
-			nErr |= m_pIniUtil->writeInt(PARENT_KEY, CHILD_KEY_ZWO_MERIDIAN_SLEW, m_nZWOMeridianSlew);
+			bool bMeridianFlip = (dx->isChecked("checkBox_zwoMeridianFlip") == 1);
+			bool bMeridianTrack = (dx->isChecked("checkBox_zwoMeridianTrack") == 1);
+			int nMeridianLimit = m_nZWOMeridianLimit;
+			dx->propertyInt("spinBox_zwoMeridianLimit", "value", nMeridianLimit);
+			nMeridianLimit = std::max(ZWO_MERIDIAN_LIMIT_MIN, std::min(ZWO_MERIDIAN_LIMIT_MAX, nMeridianLimit));
+			if(bMeridianFlip != m_bZWOMeridianFlip || bMeridianTrack != m_bZWOMeridianTrack || nMeridianLimit != m_nZWOMeridianLimit) {
+				if(m_nDebugLevel >= 2)
+					m_pMount->log("[execModalSettingsDialog] meridian: flip " + std::to_string(m_bZWOMeridianFlip) + " -> " + std::to_string(bMeridianFlip) + ", track " + std::to_string(m_bZWOMeridianTrack) + " -> " + std::to_string(bMeridianTrack) + ", limit " + std::to_string(m_nZWOMeridianLimit) + " -> " + std::to_string(nMeridianLimit));
+				m_bZWOMeridianConfigured = true;
+				m_bZWOMeridianFlip = bMeridianFlip;
+				m_bZWOMeridianTrack = bMeridianTrack;
+				m_nZWOMeridianLimit = nMeridianLimit;
+				// INI keeps the old encoding: flags as a two-digit number (00/01/10/11).
+				nErr |= m_pIniUtil->writeInt(PARENT_KEY, CHILD_KEY_ZWO_MERIDIAN_TRACK, (m_bZWOMeridianFlip ? 10 : 0) + (m_bZWOMeridianTrack ? 1 : 0));
+				nErr |= m_pIniUtil->writeInt(PARENT_KEY, CHILD_KEY_ZWO_MERIDIAN_SLEW, m_nZWOMeridianLimit);
+				if(m_bLinked && m_pMount->setMeridianConfig(m_bZWOMeridianFlip, m_bZWOMeridianTrack, m_nZWOMeridianLimit) && m_nDebugLevel >= 1)
+					m_pMount->log("[execModalSettingsDialog] setMeridianConfig error");
+			}
 		}
 
 		m_nDebugLevel = dx->currentIndex("comboBox_debugLevel");
@@ -782,11 +825,63 @@ int X2Mount::establishLink(void)
 	else {
 		m_bLinked = true;
 		// Sync guide rate from mount (ZWO reads actual hardware value during Connect)
-		if(m_pMount->isZWOVariant())
+		if(m_pMount->isZWOVariant()) {
 			m_dZWOGuideRate = m_pMount->getZWOGuideRate();
+			pushZWOLimitSettings();
+		}
 	}
 	m_pMount->log("[establishLink] m_bLinked=" + std::string(m_bLinked ? "Yes" : "No") + " nErr=" + std::to_string(nErr));
 	return nErr;
+}
+
+// Reads the ZWO limit settings from the INI. A group counts as configured only if every key is
+// present and valid; old builds could save out-of-range values (e.g. height 8/8, see ZWO_TODO.md).
+void X2Mount::readZWOLimitSettings()
+{
+	int nEnabled = m_pIniUtil->readInt(PARENT_KEY, CHILD_KEY_ZWO_HEIGHT_ENABLED, -1);
+	int nUpper = m_pIniUtil->readInt(PARENT_KEY, CHILD_KEY_ZWO_HEIGHT_UPPER, -1);
+	int nLower = m_pIniUtil->readInt(PARENT_KEY, CHILD_KEY_ZWO_HEIGHT_LOWER, -1);
+	m_bZWOHeightConfigured = (nEnabled == 0 || nEnabled == 1)
+		&& nUpper >= ZWO_HEIGHT_UPPER_MIN && nUpper <= ZWO_HEIGHT_UPPER_MAX
+		&& nLower >= ZWO_HEIGHT_LOWER_MIN && nLower <= ZWO_HEIGHT_LOWER_MAX;
+	if(m_bZWOHeightConfigured) {
+		m_bZWOHeightLimitsEnabled = (nEnabled == 1);
+		m_nZWOHeightLimitUpper = nUpper;
+		m_nZWOHeightLimitLower = nLower;
+	}
+
+	int nFlags = m_pIniUtil->readInt(PARENT_KEY, CHILD_KEY_ZWO_MERIDIAN_TRACK, -1);
+	int nLimit = m_pIniUtil->readInt(PARENT_KEY, CHILD_KEY_ZWO_MERIDIAN_SLEW, -999);
+	m_bZWOMeridianConfigured = (nFlags == 0 || nFlags == 1 || nFlags == 10 || nFlags == 11)
+		&& nLimit >= ZWO_MERIDIAN_LIMIT_MIN && nLimit <= ZWO_MERIDIAN_LIMIT_MAX;
+	if(m_bZWOMeridianConfigured) {
+		m_bZWOMeridianFlip = (nFlags >= 10);
+		m_bZWOMeridianTrack = (nFlags % 10 == 1);
+		m_nZWOMeridianLimit = nLimit;
+	}
+
+	if(m_nDebugLevel >= 2) {
+		m_pMount->log("[readZWOLimitSettings] INI height enabled=" + std::to_string(nEnabled) + " upper=" + std::to_string(nUpper) + " lower=" + std::to_string(nLower) + " m_bZWOHeightConfigured=" + (m_bZWOHeightConfigured ? "Yes" : "No"));
+		m_pMount->log("[readZWOLimitSettings] INI meridian flags=" + std::to_string(nFlags) + " limit=" + std::to_string(nLimit) + " m_bZWOMeridianConfigured=" + (m_bZWOMeridianConfigured ? "Yes" : "No"));
+	}
+}
+
+// Called with the mutex held, after a successful Connect(). Settings only, no motion.
+void X2Mount::pushZWOLimitSettings()
+{
+	if(m_nDebugLevel >= 2)
+		m_pMount->log(std::string("[pushZWOLimitSettings] Called. height configured=") + (m_bZWOHeightConfigured ? "Yes" : "No") + " meridian configured=" + (m_bZWOMeridianConfigured ? "Yes" : "No"));
+
+	if(m_bZWOHeightConfigured) {
+		int nErr = m_pMount->setHeightLimits(m_bZWOHeightLimitsEnabled, m_nZWOHeightLimitUpper, m_nZWOHeightLimitLower);
+		if(nErr && m_nDebugLevel >= 1)
+			m_pMount->log("[pushZWOLimitSettings] setHeightLimits error " + std::to_string(nErr));
+	}
+	if(m_bZWOMeridianConfigured) {
+		int nErr = m_pMount->setMeridianConfig(m_bZWOMeridianFlip, m_bZWOMeridianTrack, m_nZWOMeridianLimit);
+		if(nErr && m_nDebugLevel >= 1)
+			m_pMount->log("[pushZWOLimitSettings] setMeridianConfig error " + std::to_string(nErr));
+	}
 }
 
 int X2Mount::terminateLink(void)
@@ -1155,10 +1250,12 @@ double X2Mount::flipHourAngle()
 
 	X2MutexLocker ml(GetMutex());
 	int nErr = m_pMount->getflipHourAngle(dHourAngle);
-	if(nErr)
-		m_pMount->log("flipHourAngle: getflipHourAngle error");
+	if(nErr && m_nDebugLevel >= 1)
+		m_pMount->log("[flipHourAngle] getflipHourAngle error " + std::to_string(nErr));
+	if(m_nDebugLevel >= 2)
+		m_pMount->log("[flipHourAngle] dHourAngle=" + std::to_string(dHourAngle));
 
-	return -dHourAngle;
+	return dHourAngle;
 }
 
 MountTypeInterface::Type X2Mount::mountType()
