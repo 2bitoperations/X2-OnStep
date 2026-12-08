@@ -600,8 +600,11 @@ int X2Mount::execModalSettingsDialog(void)
 				nErr |= m_pIniUtil->writeInt(PARENT_KEY, CHILD_KEY_ZWO_HEIGHT_ENABLED, m_bZWOHeightLimitsEnabled ? 1 : 0);
 				nErr |= m_pIniUtil->writeInt(PARENT_KEY, CHILD_KEY_ZWO_HEIGHT_UPPER, m_nZWOHeightLimitUpper);
 				nErr |= m_pIniUtil->writeInt(PARENT_KEY, CHILD_KEY_ZWO_HEIGHT_LOWER, m_nZWOHeightLimitLower);
-				if(m_bLinked && m_pMount->setHeightLimits(m_bZWOHeightLimitsEnabled, m_nZWOHeightLimitUpper, m_nZWOHeightLimitLower) && m_nDebugLevel >= 1)
-					m_pMount->log("[execModalSettingsDialog] setHeightLimits error");
+				if(m_bLinked) {
+					int nSetErr = m_pMount->setHeightLimits(m_bZWOHeightLimitsEnabled, m_nZWOHeightLimitUpper, m_nZWOHeightLimitLower);
+					if(nSetErr && m_nDebugLevel >= 1)
+						m_pMount->log("[execModalSettingsDialog] setHeightLimits error " + std::to_string(nSetErr));
+				}
 			}
 
 			bool bMeridianFlip = (dx->isChecked("checkBox_zwoMeridianFlip") == 1);
@@ -619,8 +622,11 @@ int X2Mount::execModalSettingsDialog(void)
 				// INI keeps the old encoding: flags as a two-digit number (00/01/10/11).
 				nErr |= m_pIniUtil->writeInt(PARENT_KEY, CHILD_KEY_ZWO_MERIDIAN_TRACK, (m_bZWOMeridianFlip ? 10 : 0) + (m_bZWOMeridianTrack ? 1 : 0));
 				nErr |= m_pIniUtil->writeInt(PARENT_KEY, CHILD_KEY_ZWO_MERIDIAN_SLEW, m_nZWOMeridianLimit);
-				if(m_bLinked && m_pMount->setMeridianConfig(m_bZWOMeridianFlip, m_bZWOMeridianTrack, m_nZWOMeridianLimit) && m_nDebugLevel >= 1)
-					m_pMount->log("[execModalSettingsDialog] setMeridianConfig error");
+				if(m_bLinked) {
+					int nSetErr = m_pMount->setMeridianConfig(m_bZWOMeridianFlip, m_bZWOMeridianTrack, m_nZWOMeridianLimit);
+					if(nSetErr && m_nDebugLevel >= 1)
+						m_pMount->log("[execModalSettingsDialog] setMeridianConfig error " + std::to_string(nSetErr));
+				}
 			}
 		}
 
@@ -1280,7 +1286,8 @@ double X2Mount::flipHourAngle()
 	int nErr = m_pMount->getflipHourAngle(dHourAngle);
 	if(nErr && m_nDebugLevel >= 1)
 		m_pMount->log("[flipHourAngle] getflipHourAngle error " + std::to_string(nErr));
-	if(m_nDebugLevel >= 2)
+	// TSX polls this constantly: level 3 only.
+	if(m_nDebugLevel >= 3)
 		m_pMount->log("[flipHourAngle] dHourAngle=" + std::to_string(dHourAngle));
 
 	return dHourAngle;
