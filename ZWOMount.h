@@ -4,6 +4,14 @@
 
 #include "OnStep.h"
 
+// Ranges from ZWO mount protocol v2.1.
+#define ZWO_HEIGHT_UPPER_MIN	60
+#define ZWO_HEIGHT_UPPER_MAX	90
+#define ZWO_HEIGHT_LOWER_MIN	0
+#define ZWO_HEIGHT_LOWER_MAX	30
+#define ZWO_MERIDIAN_LIMIT_MIN	-15
+#define ZWO_MERIDIAN_LIMIT_MAX	15
+
 class ZWOMount : public OnStep
 {
 public:
@@ -24,8 +32,8 @@ public:
 	int setCurentPosAsPark() override;
 	int getHeightLimits(bool &bEnabled, int &nUpperDeg, int &nLowerDeg) override;
 	int setHeightLimits(bool bEnable, int nUpperDeg, int nLowerDeg) override;
-	int getMeridianConfig(int &nTrackPastDeg, int &nSlewPastDeg) override;
-	int setMeridianConfig(int nTrackPastDeg, int nSlewPastDeg) override;
+	int getMeridianConfig(bool &bFlip, bool &bTrack, int &nLimitDeg) override;
+	int setMeridianConfig(bool bFlip, bool bTrack, int nLimitDeg) override;
 	int getGuideRate(double &dRate) override;
 	int setGuideRate(double dRate) override;
 	int homeMount() override;
@@ -54,6 +62,12 @@ private:
 	bool        m_bMeridianRespCached = false;
 	std::string m_sMeridianResp;
 	int         getMeridianResponse(std::string &sResp, bool bForceRefresh);
+	static bool parseMeridianResponse(const std::string &sResp, bool &bFlip, bool &bTrack, int &nLimitDeg);
+	static bool parseHeightLimit(const std::string &sResp, int nMin, int nMax, int &nDeg);
+	int         sendSetCommand(const std::string &sCmd);
+
+	// Last :GAT# error ("e8" etc.), so a firmware tracking stop is logged once, not on every poll.
+	std::string m_sLastTrackingError;
 };
 
 #endif // __ZWOMount__

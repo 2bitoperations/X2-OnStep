@@ -43,7 +43,8 @@ enum OnStepSideOfPier {WEST, EAST};
 #define NO_RESPONSE_COMMAND_DELAY_MS	100
 #define SHORT_RESPONSE  				0x04   // EOT
 #define MAX_PULSE_GUIDE_MS				3000   // :Mg accepts 0000-3000 ms
-#define MAX_LOG_FILE_SIZE				(500LL * 1024 * 1024)   // rotate OnStepLog.txt -> OnStepLog.old.txt at open when larger
+#define MAX_LOG_FILE_SIZE				(500LL * 1024 * 1024)   // rotate OnStepLog.txt -> OnStepLog.old.txt when larger
+#define LOG_SIZE_CHECK_INTERVAL			1000                    // sendCommand() calls between log size checks
 #define MAX_DEFERRED_PULSE_MS			10000  // cap on one deferred move (bounds manual moves at the pulse rate)
 #define PULSE_GUIDE_SETTLE_MS			20     // extra wait after each firmware pulse
 
@@ -139,8 +140,10 @@ public:
 
 	virtual int getHeightLimits(bool &bEnabled, int &nUpperDeg, int &nLowerDeg) { bEnabled = false; nUpperDeg = 90; nLowerDeg = 0; return PLUGIN_OK; }
 	virtual int setHeightLimits(bool /*bEnable*/, int /*nUpperDeg*/, int /*nLowerDeg*/) { return PLUGIN_OK; }
-	virtual int getMeridianConfig(int &nTrackPastDeg, int &nSlewPastDeg) { nTrackPastDeg = 0; nSlewPastDeg = 0; return PLUGIN_OK; }
-	virtual int setMeridianConfig(int /*nTrackPastDeg*/, int /*nSlewPastDeg*/) { return PLUGIN_OK; }
+	// ZWO :GTa#/:STa: bFlip = flip at the limit, bTrack = keep tracking past the meridian,
+	// nLimitDeg = signed limit in degrees past the meridian (negative = before it).
+	virtual int getMeridianConfig(bool &bFlip, bool &bTrack, int &nLimitDeg) { bFlip = false; bTrack = false; nLimitDeg = 0; return PLUGIN_OK; }
+	virtual int setMeridianConfig(bool /*bFlip*/, bool /*bTrack*/, int /*nLimitDeg*/) { return PLUGIN_OK; }
 
 	// Capability queries — X2Mount uses these instead of a runtime type flag.
 	// Override in derived classes to match the hardware's actual capabilities.
@@ -269,6 +272,9 @@ protected:
 	const std::string getTimeStamp();
 	std::ofstream m_sLogFile;
 	std::string m_sLogfilePath;
+	int m_nLogSizeCheckCount = 0;
+	bool rotateLogIfTooBig();
+	void checkLogSize();
 
 };
 

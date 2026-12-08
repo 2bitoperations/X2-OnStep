@@ -20,6 +20,13 @@ including branches and tags.** Do not assume permission to push—always verify 
   Delegates to `OnStep` instance via `m_OnStep`. All methods acquire `X2MutexLocker`.
 - **`main.h/cpp`** — Plugin factory. `sbPlugInFactory2` creates `X2Mount` instances.
 
+### Protocol references
+
+The ZWO AM-series command spec (v2.1) and notes on undocumented commands are in INDIGO's ASI mount driver,
+https://github.com/indigo-astronomy/indigo/tree/master/indigo_drivers/mount_asi (`ZWO_Mount_communication_protocol_v2.1.pdf`).
+INDI's AM5 driver (`lx200am5.cpp`, https://github.com/indilib/indi/tree/master/drivers/telescope) is a second implementation to compare against.
+Check ZWO command formats and reply framing there before changing `ZWOMount`.
+
 ### Key dependencies
 
 - TheSkyX X2 SDK: `../../licensedinterfaces/` (relative path, not in this repo)

@@ -368,11 +368,19 @@ private:
 
 	int 	m_nDebugLevel;
 
+	// ZWO limits. The INI is the source of truth: pushed to the mount at connect and when changed
+	// in the dialog. A group is only pushed once it holds valid saved values (m_bZWO*Configured),
+	// so a fresh install never overwrites what the user set with the ZWO app.
+	bool	m_bZWOHeightConfigured;
 	bool	m_bZWOHeightLimitsEnabled;
 	int		m_nZWOHeightLimitUpper;
 	int		m_nZWOHeightLimitLower;
-	int		m_nZWOMeridianTrack;
-	int		m_nZWOMeridianSlew;
+	bool	m_bZWOMeridianConfigured;
+	bool	m_bZWOMeridianFlip;
+	bool	m_bZWOMeridianTrack;
+	int		m_nZWOMeridianLimit;
+	void	readZWOLimitSettings();
+	void	pushZWOLimitSettings();
 
 	void getPortName(std::string &sPortName) const;
 
