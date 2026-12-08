@@ -11,6 +11,8 @@
 #define ZWO_HEIGHT_LOWER_MAX	30
 #define ZWO_MERIDIAN_LIMIT_MIN	-15
 #define ZWO_MERIDIAN_LIMIT_MAX	15
+#define ZWO_BUZZER_OFF			0
+#define ZWO_BUZZER_HIGH			2
 
 class ZWOMount : public OnStep
 {
@@ -34,6 +36,10 @@ public:
 	int setHeightLimits(bool bEnable, int nUpperDeg, int nLowerDeg) override;
 	int getMeridianConfig(bool &bFlip, bool &bTrack, int &nLimitDeg) override;
 	int setMeridianConfig(bool bFlip, bool bTrack, int nLimitDeg) override;
+	int getRaAndDec(double &dRa, double &dDec) override;
+	int clearAlignmentData() override;
+	int getBuzzerVolume(int &nVolume) override;
+	int setBuzzerVolume(int nVolume) override;
 	int getGuideRate(double &dRate) override;
 	int setGuideRate(double dRate) override;
 	int homeMount() override;

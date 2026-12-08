@@ -911,6 +911,159 @@ int ZWOMount::setMeridianConfig(bool bFlip, bool bTrack, int nLimitDeg)
 	return nErr;
 }
 
+// :GMEQ# returns RA and Dec in one reply ("HH:MM:SS&sDD*MM:SS"), halving the round trips of
+// TSX's position polling. Same precision as :GRH#/:GDH# on ZWO (whole seconds). Retries once,
+// then falls back to the base :GRH#/:GDH# path, which returns cached values on failure.
+int ZWOMount::getRaAndDec(double &dRa, double &dDec)
+{
+	int nErr = PLUGIN_OK;
+	std::string sResp;
+	double dNewRa = 0.0, dNewDec = 0.0;
+
+	if(m_nDebugLevel >= 2) {
+		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] Called." << std::endl;
+		m_sLogFile.flush();
+	}
+
+	for(int nTry = 0; nTry < 2; nTry++) {
+		if(nTry) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(200));
+			std::this_thread::yield();
+		}
+		nErr = sendCommand(":GMEQ#", sResp);
+		if(nErr)
+			continue;
+		size_t nSep = sResp.find('&');
+		if(nSep == std::string::npos || nSep == 0 || nSep + 1 >= sResp.size()) {
+			nErr = PLUGIN_BAD_CMD_RESPONSE;
+			continue;
+		}
+		nErr = convertHHMMSStToRa(sResp.substr(0, nSep), dNewRa);
+		if(!nErr)
+			nErr = convertDDMMSSToDecDeg(sResp.substr(nSep + 1), dNewDec);
+		if(!nErr)
+			break;
+	}
+
+	if(nErr) {
+		if(m_nDebugLevel >= 1) {
+			m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] :GMEQ# error " << nErr << " , sResp : '" << sResp << "', falling back to :GRH#/:GDH#" << std::endl;
+			m_sLogFile.flush();
+		}
+		return OnStep::getRaAndDec(dRa, dDec);
+	}
+
+	dRa = m_dRa = dNewRa;
+	dDec = m_dDec = dNewDec;
+	if(m_nDebugLevel >= 2) {
+		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] dRa : " << std::fixed << std::setprecision(12) << dRa << " dDec : " << dDec << std::endl;
+		m_sLogFile.flush();
+	}
+	return PLUGIN_OK;
+}
+
+// :NSC# clears the mount's own multi-star alignment points. Each :CM# sync adds one, and they can
+// only be removed all at once (docs/zwo-protocol). Replies a bare "1".
+int ZWOMount::clearAlignmentData()
+{
+	int nErr = PLUGIN_OK;
+
+	if(m_nDebugLevel >= 2) {
+		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] Called." << std::endl;
+		m_sLogFile.flush();
+	}
+
+	nErr = sendSetCommand(":NSC#");
+
+	if(m_nDebugLevel >= 2) {
+		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] nErr=" << nErr << std::endl;
+		m_sLogFile.flush();
+	}
+	return nErr;
+}
+
+// :GBu# -> "0#" off, "1#" low, "2#" high (unofficial extended spec; INDI and INDIGO agree).
+int ZWOMount::getBuzzerVolume(int &nVolume)
+{
+	int nErr = PLUGIN_OK;
+	std::string sResp;
+
+	if(m_nDebugLevel >= 2) {
+		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] Called." << std::endl;
+		m_sLogFile.flush();
+	}
+
+	nErr = sendCommand(":GBu#", sResp);
+	if(nErr) {
+		if(m_nDebugLevel >= 1) {
+			m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] :GBu# error " << nErr << std::endl;
+			m_sLogFile.flush();
+		}
+		return nErr;
+	}
+	if(sResp.size() != 1 || sResp[0] < '0' + ZWO_BUZZER_OFF || sResp[0] > '0' + ZWO_BUZZER_HIGH) {
+		if(m_nDebugLevel >= 1) {
+			m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] :GBu# bad response '" << sResp << "' error " << PLUGIN_BAD_CMD_RESPONSE << std::endl;
+			m_sLogFile.flush();
+		}
+		return PLUGIN_BAD_CMD_RESPONSE;
+	}
+	nVolume = sResp[0] - '0';
+
+	if(m_nDebugLevel >= 2) {
+		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] nVolume=" << nVolume << std::endl;
+		m_sLogFile.flush();
+	}
+	return PLUGIN_OK;
+}
+
+// :SBun# isn't in the official spec and its reply is undocumented (INDI and INDIGO don't read one),
+// so send it without waiting and verify with :GBu#. sendCommand() purges any late reply byte.
+int ZWOMount::setBuzzerVolume(int nVolume)
+{
+	int nErr = PLUGIN_OK;
+	std::string sResp;
+	int nReadBack = -1;
+
+	if(m_nDebugLevel >= 2) {
+		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] Called. nVolume=" << nVolume << std::endl;
+		m_sLogFile.flush();
+	}
+
+	if(nVolume < ZWO_BUZZER_OFF || nVolume > ZWO_BUZZER_HIGH) {
+		if(m_nDebugLevel >= 1) {
+			m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] out of range, nothing sent, error " << COMMAND_FAILED << std::endl;
+			m_sLogFile.flush();
+		}
+		return COMMAND_FAILED;
+	}
+
+	std::string sCmd = ":SBu" + std::to_string(nVolume) + "#";
+	nErr = sendCommand(sCmd, sResp, 0);
+	if(nErr) {
+		if(m_nDebugLevel >= 1) {
+			m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] " << sCmd << " error " << nErr << std::endl;
+			m_sLogFile.flush();
+		}
+		return nErr;
+	}
+
+	nErr = getBuzzerVolume(nReadBack);
+	if(!nErr && nReadBack != nVolume) {
+		if(m_nDebugLevel >= 1) {
+			m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] read back " << nReadBack << ", expected " << nVolume << ", error " << COMMAND_FAILED << std::endl;
+			m_sLogFile.flush();
+		}
+		nErr = COMMAND_FAILED;
+	}
+
+	if(m_nDebugLevel >= 2) {
+		m_sLogFile << "["<<getTimeStamp()<<"]"<< " [" << __func__ << "] nErr=" << nErr << std::endl;
+		m_sLogFile.flush();
+	}
+	return nErr;
+}
+
 int ZWOMount::getGuideRate(double &dRate)
 {
 	int nErr = PLUGIN_OK;

@@ -17,6 +17,9 @@ Standard X2 mount interfaces as for OnStep, plus `FindHomeInterface` / `MotorSta
 | Park | `:Sp01#` `:hP#` / `:Spu#` | TSX slews to park, then `gotoPark` stores and parks. `:Gps#` always empty and `:GU#` never sets `P`; `m_bZWOParked` tracks state. |
 | Meridian | `:GTa#` `:STannsnn#` | `:STa` replies a bare `1`/`0`. `:GTa#` cached, re-read after `:STa`. Flags = flip, keep tracking; limit −15…+15°. |
 | Height limits | `:SLE#` `:SLD#` `:SLHnn#` `:SLLnn#` `:GLC#` `:GLH#` `:GLL#` | Setters reply a bare `1`/`0`. Upper 60–90, lower 0–30. Tested firmware answers `:GLH#`/`:GLL#` with the local time, so reads are validated and the INI is the source of truth. Park must be above the lower limit (firmware error `e6`). |
+| Position | `:GMEQ#` | RA and Dec in one reply (whole seconds, same as `:GRH#`/`:GDH#`); falls back to `:GRH#`/`:GDH#`. |
+| Alignment points | `:NSC#` | Dialog button. Each `:CM#` sync adds a point to the mount's own model; only clearable all at once. Replies `1`. |
+| Buzzer | `:GBu#` `:SBun#` | Dialog combo, read when the dialog opens. `:SBu` reply undocumented: sent without waiting, verified with `:GBu#`. |
 | Guide rate | `:Rg0.nn#` `:Ggr#` | 0.10–0.90. `:Rg` has no response. |
 | Pulse guide | `:Mg{n,s,e,w}nnnn#` | 0–3000 ms, no response. Used when TSX guide rate = "Pulse guide". |
 | GOTO Alt/Az | `:MA#` | Not in the ZWO protocol; `gotoPark` avoids it. |
@@ -52,6 +55,19 @@ Fixed on branch `zwo-meridian-limits`; all items still need a hardware test (`[~
       time (`08:19:02#`); `stoi` → 8. Validate reads; never send limits the user didn't change.
 - [~] **Log size.** `~/OnStepLog.txt` reached 8.4 GB in one session: rotation only ran at log open.
       Also log cached `:GTa#` hits only at level 3.
+
+### From the protocol review (2026-12-08)
+
+No command in any spec or reference driver moves the mount by an exact amount. Closest options:
+firmware-timed `:Mg` pulses (rate × time) and whole-second GOTO (`:SMeq`, 15″ RA steps).
+
+- [~] `:GMEQ#`, `:NSC#`, buzzer: implemented, untested on hardware.
+- [ ] Report `:GU#` stall (`S`/`s`) and low-voltage (`L`) flags as errors.
+- [ ] Max slew speed `:SRl720#`/`:SRl1440#` / `:GRl#` (INDI "heavy duty mode"; persists across power cycles).
+- [ ] `:SMMC` (set target and sync in one command). Minor.
+- [ ] DirectGuide retry on `:Mg`: track pulse completion (try `:GU#` `T`/`t` flags), split moves over 3000 ms,
+      check whether RA and Dec pulses overlap. Needs to know why the first attempt was dropped.
+- Skip: BLE commands, `:SOa#` (INDI-only, undocumented), `:GFD1#`/`:GFR1#` (constant 22438), `:STRnn#`, `:SS`.
 
 ### Other
 
