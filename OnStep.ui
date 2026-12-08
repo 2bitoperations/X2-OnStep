@@ -116,6 +116,48 @@
            </property>
           </widget>
          </item>
+         <item row="4" column="0">
+          <widget class="QLabel" name="label_zwoBuzzer">
+           <property name="text">
+            <string>Buzzer volume :</string>
+           </property>
+           <property name="alignment">
+            <set>Qt::AlignRight|Qt::AlignTrailing|Qt::AlignVCenter</set>
+           </property>
+          </widget>
+         </item>
+         <item row="4" column="1">
+          <widget class="QComboBox" name="comboBox_zwoBuzzer">
+           <property name="toolTip">
+            <string>Mount beeper (:SBu). Read from the mount when this dialog opens.</string>
+           </property>
+           <item>
+            <property name="text">
+             <string>Off</string>
+            </property>
+           </item>
+           <item>
+            <property name="text">
+             <string>Low</string>
+            </property>
+           </item>
+           <item>
+            <property name="text">
+             <string>High</string>
+            </property>
+           </item>
+          </widget>
+         </item>
+         <item row="5" column="0" colspan="2">
+          <widget class="QPushButton" name="pushButton_zwoClearAlignment">
+           <property name="text">
+            <string>Clear Mount Alignment Points</string>
+           </property>
+           <property name="toolTip">
+            <string>Sends :NSC#. Every sync adds a point to the mount's own pointing model; this removes all of them.&#10;TheSkyX's TPoint model is not affected.</string>
+           </property>
+          </widget>
+         </item>
         </layout>
        </widget>
       </item>

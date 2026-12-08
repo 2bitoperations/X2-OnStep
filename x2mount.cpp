@@ -365,6 +365,7 @@ int X2Mount::execModalSettingsDialog(void)
 	std::string sLongitude;
 	std::string sLatitude;
 	std::string sTimeZone;
+	int nZWOBuzzerShown = -1;	// buzzer index shown in the dialog, -1 = unknown (control disabled)
 
 	if (NULL == ui) return ERR_POINTER;
 
@@ -508,6 +509,14 @@ int X2Mount::execModalSettingsDialog(void)
 		dx->setPropertyInt("spinBox_zwoMeridianLimit", "value", m_nZWOMeridianLimit);
 		// Set Park button only useful when connected (mount must be at the desired park position)
 		dx->setEnabled("pushButton_zwoSetPark", m_bLinked);
+		dx->setEnabled("pushButton_zwoClearAlignment", m_bLinked);
+		// Buzzer volume lives in the mount: read it, and only offer the control if that worked.
+		nZWOBuzzerShown = -1;
+		if(m_bLinked && m_pMount->getBuzzerVolume(nZWOBuzzerShown) == PLUGIN_OK)
+			dx->setCurrentIndex("comboBox_zwoBuzzer", nZWOBuzzerShown);
+		else
+			nZWOBuzzerShown = -1;
+		dx->setEnabled("comboBox_zwoBuzzer", nZWOBuzzerShown >= 0);
 	} else {
 		// Hide ZWO-specific controls for standard OnStep mounts
 		dx->setPropertyInt("label_zwoGuideRate", "visible", 0);
@@ -561,6 +570,17 @@ int X2Mount::execModalSettingsDialog(void)
 
 			if(m_bLinked)
 				m_pMount->setGuideRate(m_dZWOGuideRate);
+
+			if(m_bLinked && nZWOBuzzerShown >= 0) {
+				int nBuzzer = dx->currentIndex("comboBox_zwoBuzzer");
+				if(nBuzzer != nZWOBuzzerShown) {
+					if(m_nDebugLevel >= 2)
+						m_pMount->log("[execModalSettingsDialog] buzzer volume: " + std::to_string(nZWOBuzzerShown) + " -> " + std::to_string(nBuzzer));
+					int nBuzzerErr = m_pMount->setBuzzerVolume(nBuzzer);
+					if(nBuzzerErr && m_nDebugLevel >= 1)
+						m_pMount->log("[execModalSettingsDialog] setBuzzerVolume error " + std::to_string(nBuzzerErr));
+				}
+			}
 
 			// Save and send a limits group only if the user changed something in it.
 			bool bHeightEnabled = (dx->isChecked("checkBox_zwoHeightLimitsEnabled") == 1);
@@ -757,6 +777,14 @@ void X2Mount::uiEvent(X2GUIExchangeInterface* uiex, const char* pszEvent)
 		setParkingButton(uiex, true);
 		m_bSettingPark = false;
 		uiex->setText("parkingProgress","New parking position set");
+	}
+	// ZWO: clear the mount's own alignment points (:NSC#). No motion.
+	if (!strcmp(pszEvent, "on_pushButton_zwoClearAlignment_clicked")) {
+		nErr = m_pMount->clearAlignmentData();
+		if(nErr)
+			uiex->messageBox("ZWO Alignment", "Error clearing the mount's alignment points.");
+		else
+			uiex->messageBox("ZWO Alignment", "Mount alignment points cleared.");
 	}
 	// ZWO: set current position as park position in mount
 	if (!strcmp(pszEvent, "on_pushButton_zwoSetPark_clicked")) {
