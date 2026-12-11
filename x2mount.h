@@ -30,6 +30,7 @@
 
 #include "OnStep.h"
 #include "ZWOMount.h"
+#include "RestServer.h"
 
 
 #define PARENT_KEY			 "OnStepMount"
@@ -47,6 +48,11 @@
 #define CHILD_KEY_ZWO_HEIGHT_LOWER   "ZWOHeightLimitLower"
 #define CHILD_KEY_ZWO_MERIDIAN_TRACK "ZWOMeridianTrack"
 #define CHILD_KEY_ZWO_MERIDIAN_SLEW  "ZWOMeridianSlew"
+#define CHILD_KEY_REST_ENABLED       "RestEnabled"
+#define CHILD_KEY_REST_PORT          "RestPort"
+#define CHILD_KEY_REST_BIND          "RestBind"
+#define CHILD_KEY_REST_TOKEN         "RestToken"
+#define REST_DEFAULT_PORT            8767
 
 #define MAX_PORT_NAME_SIZE 120
 
@@ -381,6 +387,23 @@ private:
 	int		m_nZWOMeridianLimit;
 	void	readZWOLimitSettings();
 	void	pushZWOLimitSettings();
+	// Save + send one limits group (dialog OK and REST share these). Mutex must be held.
+	int		execModalSettingsDialogImpl(bool &bRestChanged);
+	int		applyZWOHeightLimits(bool bEnabled, int nUpper, int nLower, const char *pszWho);
+	int		applyZWOMeridian(bool bFlip, bool bTrack, int nLimit, const char *pszWho);
+
+	// Optional REST server (settings dialog: "Remote control"). Off unless enabled; token required.
+	RestServer	m_Rest;
+	bool		m_bRestEnabled;
+	int			m_nRestPort;
+	std::string	m_sRestBind;
+	std::string	m_sRestToken;
+	std::string	m_sRestError;       // last start error, shown in the dialog
+	int			m_nLastMountErr = 0; // set by applyZWO*() when sent to the mount
+	void		startRestServer();
+	RestResponse handleRest(const RestRequest &req);
+	std::string	restSettingsJson();
+	RestResponse restPatchSettings(const std::string &sBody);
 
 	void getPortName(std::string &sPortName) const;
 

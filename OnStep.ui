@@ -7,7 +7,7 @@
     <x>0</x>
     <y>0</y>
     <width>500</width>
-    <height>800</height>
+    <height>920</height>
    </rect>
   </property>
   <property name="windowTitle">
@@ -708,6 +708,80 @@
           <widget class="QLabel" name="label_zwoMeridianLimitUnit">
            <property name="text">
             <string>° past meridian</string>
+           </property>
+          </widget>
+         </item>
+        </layout>
+       </widget>
+      </item>
+      <item>
+       <widget class="QGroupBox" name="groupBox_rest">
+        <property name="title">
+         <string>Remote control (REST API)</string>
+        </property>
+        <layout class="QGridLayout" name="restGrid">
+         <item row="0" column="0" colspan="3">
+          <widget class="QCheckBox" name="checkBox_restEnabled">
+           <property name="text">
+            <string>Enable REST server (change limits and settings at runtime)</string>
+           </property>
+          </widget>
+         </item>
+         <item row="1" column="0">
+          <widget class="QLabel" name="label_restBind">
+           <property name="text">
+            <string>Listen address</string>
+           </property>
+          </widget>
+         </item>
+         <item row="1" column="1">
+          <widget class="QLineEdit" name="lineEdit_restBind">
+           <property name="text">
+            <string>127.0.0.1</string>
+           </property>
+           <property name="toolTip">
+            <string>127.0.0.1 = this computer only. 0.0.0.0 = every network interface.</string>
+           </property>
+          </widget>
+         </item>
+         <item row="1" column="2">
+          <widget class="QSpinBox" name="spinBox_restPort">
+           <property name="minimum">
+            <number>1024</number>
+           </property>
+           <property name="maximum">
+            <number>65535</number>
+           </property>
+           <property name="value">
+            <number>8767</number>
+           </property>
+          </widget>
+         </item>
+         <item row="2" column="0">
+          <widget class="QLabel" name="label_restToken">
+           <property name="text">
+            <string>Token</string>
+           </property>
+          </widget>
+         </item>
+         <item row="2" column="1">
+          <widget class="QLineEdit" name="lineEdit_restToken">
+           <property name="toolTip">
+            <string>Clients send "Authorization: Bearer &lt;token&gt;". At least 16 characters.</string>
+           </property>
+          </widget>
+         </item>
+         <item row="2" column="2">
+          <widget class="QPushButton" name="pushButton_restNewToken">
+           <property name="text">
+            <string>New token</string>
+           </property>
+          </widget>
+         </item>
+         <item row="3" column="0" colspan="3">
+          <widget class="QLabel" name="label_restStatus">
+           <property name="text">
+            <string></string>
            </property>
           </widget>
          </item>

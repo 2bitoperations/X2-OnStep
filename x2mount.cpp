@@ -38,6 +38,9 @@ X2Mount::X2Mount(const char* pszDriverSelection,
 	m_bZWOMeridianFlip = false;
 	m_bZWOMeridianTrack = false;
 	m_nZWOMeridianLimit = 0;
+	m_bRestEnabled = false;
+	m_nRestPort = REST_DEFAULT_PORT;
+	m_sRestBind = "127.0.0.1";
 
 	std::string sSelection(pszDriverSelection);
 	if(sSelection.find("ZWO") != std::string::npos)
@@ -67,14 +70,23 @@ X2Mount::X2Mount(const char* pszDriverSelection,
 
 		if(m_pMount->isZWOVariant())
 			readZWOLimitSettings();
+		char szBuf[256];
+		m_bRestEnabled = (m_pIniUtil->readInt(PARENT_KEY, CHILD_KEY_REST_ENABLED, 0) != 0);
+		m_nRestPort = m_pIniUtil->readInt(PARENT_KEY, CHILD_KEY_REST_PORT, REST_DEFAULT_PORT);
+		m_pIniUtil->readString(PARENT_KEY, CHILD_KEY_REST_BIND, "127.0.0.1", szBuf, sizeof szBuf);
+		m_sRestBind = szBuf;
+		m_pIniUtil->readString(PARENT_KEY, CHILD_KEY_REST_TOKEN, "", szBuf, sizeof szBuf);
+		m_sRestToken = szBuf;
 	}
 
 	m_pMount->setSyncLocationDataConnect(m_bSyncOnConnect);
 	m_pMount->setStopTrackingOnDisconnect(m_bStopTrackingOnDisconnect);
+	startRestServer();
 }
 
 X2Mount::~X2Mount()
 {
+	m_Rest.stop();
 	// Write the stored values
 
 	if(m_bLinked)
@@ -353,6 +365,16 @@ int X2Mount::motorStatus2(unsigned short& u1, unsigned short& u2)
 
 int X2Mount::execModalSettingsDialog(void)
 {
+	bool bRestChanged = false;
+	int nErr = execModalSettingsDialogImpl(bRestChanged);
+	// Outside the mutex: a REST request may be waiting for it, and stop() joins the REST thread.
+	if(bRestChanged)
+		startRestServer();
+	return nErr;
+}
+
+int X2Mount::execModalSettingsDialogImpl(bool &bRestChanged)
+{
 	int nErr = SB_OK;
 	X2ModalUIUtil uiutil(this, m_pTheSkyXForMounts);
 	X2GUIInterface*					ui = uiutil.X2UI();
@@ -530,6 +552,20 @@ int X2Mount::execModalSettingsDialog(void)
 	}
 
 	dx->setCurrentIndex("comboBox_debugLevel", m_nDebugLevel);
+	dx->setChecked("checkBox_restEnabled", m_bRestEnabled ? 1 : 0);
+	dx->setText("lineEdit_restBind", m_sRestBind.c_str());
+	dx->setPropertyInt("spinBox_restPort", "value", m_nRestPort);
+	dx->setText("lineEdit_restToken", m_sRestToken.c_str());
+	{
+		std::string sStatus;
+		if(m_Rest.running())
+			sStatus = "Running on " + m_sRestBind + ":" + std::to_string(m_Rest.port()) + ". GET/PATCH /api/v1/settings, GET /api/v1/status";
+		else if(m_bRestEnabled)
+			sStatus = "Not running: " + m_sRestError;
+		else
+			sStatus = "Off";
+		dx->setText("label_restStatus", sStatus.c_str());
+	}
 
 	dx->setChecked("checkBox_syncOnConnect", (m_bSyncOnConnect?1:0));
 	dx->setChecked("checkBox_stopTrackingOnDisconnect", (m_bStopTrackingOnDisconnect?1:0));
@@ -591,20 +627,7 @@ int X2Mount::execModalSettingsDialog(void)
 			nHeightUpper = std::max(ZWO_HEIGHT_UPPER_MIN, std::min(ZWO_HEIGHT_UPPER_MAX, nHeightUpper));
 			nHeightLower = std::max(ZWO_HEIGHT_LOWER_MIN, std::min(ZWO_HEIGHT_LOWER_MAX, nHeightLower));
 			if(bHeightEnabled != m_bZWOHeightLimitsEnabled || nHeightUpper != m_nZWOHeightLimitUpper || nHeightLower != m_nZWOHeightLimitLower) {
-				if(m_nDebugLevel >= 2)
-					m_pMount->log("[execModalSettingsDialog] height limits: enabled " + std::to_string(m_bZWOHeightLimitsEnabled) + " -> " + std::to_string(bHeightEnabled) + ", upper " + std::to_string(m_nZWOHeightLimitUpper) + " -> " + std::to_string(nHeightUpper) + ", lower " + std::to_string(m_nZWOHeightLimitLower) + " -> " + std::to_string(nHeightLower));
-				m_bZWOHeightConfigured = true;
-				m_bZWOHeightLimitsEnabled = bHeightEnabled;
-				m_nZWOHeightLimitUpper = nHeightUpper;
-				m_nZWOHeightLimitLower = nHeightLower;
-				nErr |= m_pIniUtil->writeInt(PARENT_KEY, CHILD_KEY_ZWO_HEIGHT_ENABLED, m_bZWOHeightLimitsEnabled ? 1 : 0);
-				nErr |= m_pIniUtil->writeInt(PARENT_KEY, CHILD_KEY_ZWO_HEIGHT_UPPER, m_nZWOHeightLimitUpper);
-				nErr |= m_pIniUtil->writeInt(PARENT_KEY, CHILD_KEY_ZWO_HEIGHT_LOWER, m_nZWOHeightLimitLower);
-				if(m_bLinked) {
-					int nSetErr = m_pMount->setHeightLimits(m_bZWOHeightLimitsEnabled, m_nZWOHeightLimitUpper, m_nZWOHeightLimitLower);
-					if(nSetErr && m_nDebugLevel >= 1)
-						m_pMount->log("[execModalSettingsDialog] setHeightLimits error " + std::to_string(nSetErr));
-				}
+				nErr |= applyZWOHeightLimits(bHeightEnabled, nHeightUpper, nHeightLower, "execModalSettingsDialog");
 			}
 
 			bool bMeridianFlip = (dx->isChecked("checkBox_zwoMeridianFlip") == 1);
@@ -613,23 +636,37 @@ int X2Mount::execModalSettingsDialog(void)
 			dx->propertyInt("spinBox_zwoMeridianLimit", "value", nMeridianLimit);
 			nMeridianLimit = std::max(ZWO_MERIDIAN_LIMIT_MIN, std::min(ZWO_MERIDIAN_LIMIT_MAX, nMeridianLimit));
 			if(bMeridianFlip != m_bZWOMeridianFlip || bMeridianTrack != m_bZWOMeridianTrack || nMeridianLimit != m_nZWOMeridianLimit) {
-				if(m_nDebugLevel >= 2)
-					m_pMount->log("[execModalSettingsDialog] meridian: flip " + std::to_string(m_bZWOMeridianFlip) + " -> " + std::to_string(bMeridianFlip) + ", track " + std::to_string(m_bZWOMeridianTrack) + " -> " + std::to_string(bMeridianTrack) + ", limit " + std::to_string(m_nZWOMeridianLimit) + " -> " + std::to_string(nMeridianLimit));
-				m_bZWOMeridianConfigured = true;
-				m_bZWOMeridianFlip = bMeridianFlip;
-				m_bZWOMeridianTrack = bMeridianTrack;
-				m_nZWOMeridianLimit = nMeridianLimit;
-				// INI keeps the old encoding: flags as a two-digit number (00/01/10/11).
-				nErr |= m_pIniUtil->writeInt(PARENT_KEY, CHILD_KEY_ZWO_MERIDIAN_TRACK, (m_bZWOMeridianFlip ? 10 : 0) + (m_bZWOMeridianTrack ? 1 : 0));
-				nErr |= m_pIniUtil->writeInt(PARENT_KEY, CHILD_KEY_ZWO_MERIDIAN_SLEW, m_nZWOMeridianLimit);
-				if(m_bLinked) {
-					int nSetErr = m_pMount->setMeridianConfig(m_bZWOMeridianFlip, m_bZWOMeridianTrack, m_nZWOMeridianLimit);
-					if(nSetErr && m_nDebugLevel >= 1)
-						m_pMount->log("[execModalSettingsDialog] setMeridianConfig error " + std::to_string(nSetErr));
-				}
+				nErr |= applyZWOMeridian(bMeridianFlip, bMeridianTrack, nMeridianLimit, "execModalSettingsDialog");
 			}
 		}
 
+		{
+			char szBuf[256];
+			bool bEnabled = (dx->isChecked("checkBox_restEnabled") == 1);
+			int nPort = m_nRestPort;
+			dx->propertyInt("spinBox_restPort", "value", nPort);
+			dx->text("lineEdit_restBind", szBuf, sizeof szBuf);
+			std::string sBind(szBuf);
+			dx->text("lineEdit_restToken", szBuf, sizeof szBuf);
+			std::string sToken(szBuf);
+			if(sBind.empty())
+				sBind = "127.0.0.1";
+			if(bEnabled && sToken.size() < 16) {
+				sToken = RestServer::randomToken();      // never run without a usable token
+				m_pMount->log("[execModalSettingsDialog] REST token was shorter than 16 characters: generated a new one");
+			}
+			if(bEnabled != m_bRestEnabled || nPort != m_nRestPort || sBind != m_sRestBind || sToken != m_sRestToken) {
+				m_bRestEnabled = bEnabled;
+				m_nRestPort = nPort;
+				m_sRestBind = sBind;
+				m_sRestToken = sToken;
+				nErr |= m_pIniUtil->writeInt(PARENT_KEY, CHILD_KEY_REST_ENABLED, m_bRestEnabled ? 1 : 0);
+				nErr |= m_pIniUtil->writeInt(PARENT_KEY, CHILD_KEY_REST_PORT, m_nRestPort);
+				nErr |= m_pIniUtil->writeString(PARENT_KEY, CHILD_KEY_REST_BIND, m_sRestBind.c_str());
+				nErr |= m_pIniUtil->writeString(PARENT_KEY, CHILD_KEY_REST_TOKEN, m_sRestToken.c_str());
+				bRestChanged = true;
+			}
+		}
 		m_nDebugLevel = dx->currentIndex("comboBox_debugLevel");
 		m_pMount->setDebugLevel(m_nDebugLevel);
 		nErr |= m_pIniUtil->writeInt(PARENT_KEY, CHILD_KEY_DEBUG_LVL, m_nDebugLevel);
@@ -652,6 +689,11 @@ void X2Mount::uiEvent(X2GUIExchangeInterface* uiex, const char* pszEvent)
 	int nParkPosIndex;
 	bool bComplete;
 	char c;
+
+	if (!strcmp(pszEvent, "on_pushButton_restNewToken_clicked")) {
+		uiex->setText("lineEdit_restToken", RestServer::randomToken().c_str());
+		return;
+	}
 
 	if(!m_bLinked)
 		return ;
@@ -1340,4 +1382,262 @@ void X2Mount::getPortName(std::string &sPortName) const
 		sPortName.assign(port);
 	}
 
+}
+
+// ---------------------------------------------------------------------------------------------
+// Shared by the settings dialog and the REST API. Mutex must be held. Saves the group to the INI
+// (the source of truth, pushed again at every connect) and sends it to the mount if linked.
+// Returns INI write errors; mount errors are logged and reported through *pnMountErr.
+
+int X2Mount::applyZWOHeightLimits(bool bEnabled, int nUpper, int nLower, const char *pszWho)
+{
+	int nErr = SB_OK;
+	if(m_nDebugLevel >= 2)
+		m_pMount->log(std::string("[") + pszWho + "] height limits: enabled " + std::to_string(m_bZWOHeightLimitsEnabled) + " -> " + std::to_string(bEnabled) + ", upper " + std::to_string(m_nZWOHeightLimitUpper) + " -> " + std::to_string(nUpper) + ", lower " + std::to_string(m_nZWOHeightLimitLower) + " -> " + std::to_string(nLower));
+	m_bZWOHeightConfigured = true;
+	m_bZWOHeightLimitsEnabled = bEnabled;
+	m_nZWOHeightLimitUpper = nUpper;
+	m_nZWOHeightLimitLower = nLower;
+	nErr |= m_pIniUtil->writeInt(PARENT_KEY, CHILD_KEY_ZWO_HEIGHT_ENABLED, m_bZWOHeightLimitsEnabled ? 1 : 0);
+	nErr |= m_pIniUtil->writeInt(PARENT_KEY, CHILD_KEY_ZWO_HEIGHT_UPPER, m_nZWOHeightLimitUpper);
+	nErr |= m_pIniUtil->writeInt(PARENT_KEY, CHILD_KEY_ZWO_HEIGHT_LOWER, m_nZWOHeightLimitLower);
+	if(m_bLinked) {
+		int nSetErr = m_pMount->setHeightLimits(m_bZWOHeightLimitsEnabled, m_nZWOHeightLimitUpper, m_nZWOHeightLimitLower);
+		if(nSetErr && m_nDebugLevel >= 1)
+			m_pMount->log(std::string("[") + pszWho + "] setHeightLimits error " + std::to_string(nSetErr));
+		m_nLastMountErr = nSetErr;
+	}
+	return nErr;
+}
+
+int X2Mount::applyZWOMeridian(bool bFlip, bool bTrack, int nLimit, const char *pszWho)
+{
+	int nErr = SB_OK;
+	if(m_nDebugLevel >= 2)
+		m_pMount->log(std::string("[") + pszWho + "] meridian: flip " + std::to_string(m_bZWOMeridianFlip) + " -> " + std::to_string(bFlip) + ", track " + std::to_string(m_bZWOMeridianTrack) + " -> " + std::to_string(bTrack) + ", limit " + std::to_string(m_nZWOMeridianLimit) + " -> " + std::to_string(nLimit));
+	m_bZWOMeridianConfigured = true;
+	m_bZWOMeridianFlip = bFlip;
+	m_bZWOMeridianTrack = bTrack;
+	m_nZWOMeridianLimit = nLimit;
+	// INI keeps the old encoding: flags as a two-digit number (00/01/10/11).
+	nErr |= m_pIniUtil->writeInt(PARENT_KEY, CHILD_KEY_ZWO_MERIDIAN_TRACK, (m_bZWOMeridianFlip ? 10 : 0) + (m_bZWOMeridianTrack ? 1 : 0));
+	nErr |= m_pIniUtil->writeInt(PARENT_KEY, CHILD_KEY_ZWO_MERIDIAN_SLEW, m_nZWOMeridianLimit);
+	if(m_bLinked) {
+		int nSetErr = m_pMount->setMeridianConfig(m_bZWOMeridianFlip, m_bZWOMeridianTrack, m_nZWOMeridianLimit);
+		if(nSetErr && m_nDebugLevel >= 1)
+			m_pMount->log(std::string("[") + pszWho + "] setMeridianConfig error " + std::to_string(nSetErr));
+		m_nLastMountErr = nSetErr;
+	}
+	return nErr;
+}
+
+// ---------------------------------------------------------------------------------------------
+// REST API (optional). Runs on its own thread; every handler takes the same mutex as TSX's calls.
+//
+//   GET   /api/v1/status     linked, tracking, RA/Dec, limits as the mount reports them
+//   GET   /api/v1/settings   the plugin's settings (INI); token never included
+//   PATCH /api/v1/settings   (POST works too) flat JSON, any subset of:
+//         meridianFlip, meridianTrack (bool), meridianLimit (int, -15..15, the MOUNT's hour angle),
+//         heightLimitsEnabled (bool), heightLimitUpper (60..90), heightLimitLower (0..30),
+//         guideRate (0.1..0.9, x sidereal), debugLevel (0..3)
+//       Everything is validated before anything is applied. Applied groups are saved to the INI
+//       exactly like the dialog's OK, and sent to the mount when linked. The reply says, per group,
+//       whether the mount accepted it.
+
+void X2Mount::startRestServer()
+{
+	m_Rest.stop();
+	m_sRestError.clear();
+	if(!m_bRestEnabled)
+		return;
+	if(m_sRestToken.size() < 16) {
+		m_sRestError = "no token (set one in the settings dialog)";
+		m_pMount->log("[startRestServer] not started: " + m_sRestError);
+		return;
+	}
+	m_sRestError = m_Rest.start(m_sRestBind, m_nRestPort, m_sRestToken,
+		[this](const RestRequest &r) { return handleRest(r); },
+		[this](const std::string &s) { X2MutexLocker ml(GetMutex()); m_pMount->log(s); });
+	if(m_sRestError.empty())
+		m_pMount->log("[startRestServer] REST API on " + m_sRestBind + ":" + std::to_string(m_nRestPort));
+	else
+		m_pMount->log("[startRestServer] not started: " + m_sRestError);
+}
+
+static std::string jb(bool b) { return b ? "true" : "false"; }
+
+std::string X2Mount::restSettingsJson()
+{
+	std::ostringstream o;
+	o << "{\"zwo\":" << jb(m_pMount->isZWOVariant())
+	  << ",\"meridianConfigured\":" << jb(m_bZWOMeridianConfigured)
+	  << ",\"meridianFlip\":" << jb(m_bZWOMeridianFlip)
+	  << ",\"meridianTrack\":" << jb(m_bZWOMeridianTrack)
+	  << ",\"meridianLimit\":" << m_nZWOMeridianLimit
+	  << ",\"heightConfigured\":" << jb(m_bZWOHeightConfigured)
+	  << ",\"heightLimitsEnabled\":" << jb(m_bZWOHeightLimitsEnabled)
+	  << ",\"heightLimitUpper\":" << m_nZWOHeightLimitUpper
+	  << ",\"heightLimitLower\":" << m_nZWOHeightLimitLower
+	  << ",\"guideRate\":" << m_dZWOGuideRate
+	  << ",\"debugLevel\":" << m_nDebugLevel
+	  << ",\"rest\":{\"bind\":\"" << RestServer::jsonEscape(m_sRestBind) << "\",\"port\":" << m_nRestPort << "}}";
+	return o.str();
+}
+
+static bool parseBool(const std::string &v, bool &b)
+{
+	if(v == "true" || v == "1") { b = true; return true; }
+	if(v == "false" || v == "0") { b = false; return true; }
+	return false;
+}
+
+static bool parseInt(const std::string &v, int lo, int hi, int &n)
+{
+	char *end = nullptr;
+	long l = strtol(v.c_str(), &end, 10);
+	if(v.empty() || *end || l < lo || l > hi) return false;
+	n = (int)l;
+	return true;
+}
+
+static bool parseDouble(const std::string &v, double lo, double hi, double &d)
+{
+	char *end = nullptr;
+	d = strtod(v.c_str(), &end);
+	return !v.empty() && !*end && d >= lo && d <= hi;
+}
+
+RestResponse X2Mount::restPatchSettings(const std::string &sBody)
+{
+	RestResponse r;
+	std::map<std::string, std::string> kv;
+	std::string sErr;
+	if(!RestServer::parseFlatJson(sBody, kv, sErr)) {
+		r.status = 400;
+		r.body = "{\"error\":\"" + RestServer::jsonEscape(sErr) + "\"}";
+		return r;
+	}
+	// Validate everything first.
+	bool bFlip = m_bZWOMeridianFlip, bTrack = m_bZWOMeridianTrack;
+	int nLimit = m_nZWOMeridianLimit;
+	bool bHEn = m_bZWOHeightLimitsEnabled;
+	int nUp = m_nZWOHeightLimitUpper, nLo = m_nZWOHeightLimitLower;
+	double dGuide = m_dZWOGuideRate;
+	int nDebug = m_nDebugLevel;
+	bool bMer = false, bHeight = false, bGuide = false, bDebug = false;
+	for(auto &p : kv) {
+		const std::string &k = p.first, &v = p.second;
+		bool ok = true;
+		if(k == "meridianFlip") { ok = parseBool(v, bFlip); bMer = true; }
+		else if(k == "meridianTrack") { ok = parseBool(v, bTrack); bMer = true; }
+		else if(k == "meridianLimit") { ok = parseInt(v, ZWO_MERIDIAN_LIMIT_MIN, ZWO_MERIDIAN_LIMIT_MAX, nLimit); bMer = true; }
+		else if(k == "heightLimitsEnabled") { ok = parseBool(v, bHEn); bHeight = true; }
+		else if(k == "heightLimitUpper") { ok = parseInt(v, ZWO_HEIGHT_UPPER_MIN, ZWO_HEIGHT_UPPER_MAX, nUp); bHeight = true; }
+		else if(k == "heightLimitLower") { ok = parseInt(v, ZWO_HEIGHT_LOWER_MIN, ZWO_HEIGHT_LOWER_MAX, nLo); bHeight = true; }
+		else if(k == "guideRate") { ok = parseDouble(v, 0.1, 0.9, dGuide); bGuide = true; }
+		else if(k == "debugLevel") { ok = parseInt(v, 0, 3, nDebug); bDebug = true; }
+		else {
+			r.status = 400;
+			r.body = "{\"error\":\"unknown setting '" + RestServer::jsonEscape(k) + "'\"}";
+			return r;
+		}
+		if(!ok) {
+			r.status = 400;
+			r.body = "{\"error\":\"invalid value for '" + RestServer::jsonEscape(k) + "': " + RestServer::jsonEscape(v) + "\"}";
+			return r;
+		}
+	}
+	if((bMer || bHeight || bGuide) && !m_pMount->isZWOVariant()) {
+		r.status = 409;
+		r.body = "{\"error\":\"meridian, height and guide-rate settings exist only on the ZWO variant\"}";
+		return r;
+	}
+	// Apply.
+	std::ostringstream res;
+	int nIniErr = SB_OK;
+	bool bMountFailed = false;
+	res << "{\"applied\":{";
+	bool first = true;
+	auto group = [&](const char *name, int nMountErr) {
+		if(!first) res << ",";
+		first = false;
+		res << "\"" << name << "\":{\"sentToMount\":" << jb(m_bLinked) << ",\"mountError\":" << nMountErr << "}";
+		if(nMountErr) bMountFailed = true;
+	};
+	if(bMer) {
+		m_nLastMountErr = 0;
+		nIniErr |= applyZWOMeridian(bFlip, bTrack, nLimit, "REST");
+		group("meridian", m_nLastMountErr);
+	}
+	if(bHeight) {
+		m_nLastMountErr = 0;
+		nIniErr |= applyZWOHeightLimits(bHEn, nUp, nLo, "REST");
+		group("height", m_nLastMountErr);
+	}
+	if(bGuide) {
+		m_dZWOGuideRate = dGuide;
+		m_pMount->setZWOGuideRate(m_dZWOGuideRate);
+		nIniErr |= m_pIniUtil->writeDouble(PARENT_KEY, CHILD_KEY_ZWO_GUIDE_RATE, m_dZWOGuideRate);
+		int nSetErr = m_bLinked ? m_pMount->setGuideRate(m_dZWOGuideRate) : 0;
+		m_pMount->log("[REST] guide rate -> " + std::to_string(m_dZWOGuideRate) + " err " + std::to_string(nSetErr));
+		group("guideRate", nSetErr);
+	}
+	if(bDebug) {
+		m_nDebugLevel = nDebug;
+		m_pMount->setDebugLevel(m_nDebugLevel);
+		nIniErr |= m_pIniUtil->writeInt(PARENT_KEY, CHILD_KEY_DEBUG_LVL, m_nDebugLevel);
+		group("debugLevel", 0);
+	}
+	res << "},\"iniError\":" << nIniErr << ",\"settings\":" << restSettingsJson() << "}";
+	r.status = (bMountFailed || nIniErr) ? 502 : 200;
+	r.body = res.str();
+	return r;
+}
+
+RestResponse X2Mount::handleRest(const RestRequest &req)
+{
+	X2MutexLocker ml(GetMutex());
+	RestResponse r;
+	if(m_nDebugLevel >= 1)
+		m_pMount->log("[REST] " + req.method + " " + req.path + (req.body.empty() ? "" : " " + req.body));
+	if(req.path == "/api/v1/settings") {
+		if(req.method == "GET") {
+			r.body = restSettingsJson();
+			return r;
+		}
+		if(req.method == "PATCH" || req.method == "POST" || req.method == "PUT")
+			return restPatchSettings(req.body);
+		r.status = 405;
+		r.body = "{\"error\":\"GET or PATCH\"}";
+		return r;
+	}
+	if(req.path == "/api/v1/status") {
+		if(req.method != "GET") {
+			r.status = 405;
+			r.body = "{\"error\":\"GET only\"}";
+			return r;
+		}
+		std::ostringstream o;
+		o << "{\"linked\":" << jb(m_bLinked) << ",\"zwo\":" << jb(m_pMount->isZWOVariant());
+		if(m_bLinked) {
+			double dRa = 0, dDec = 0;
+			bool bTrack = false;
+			int e1 = m_pMount->getRaAndDec(dRa, dDec);
+			int e2 = m_pMount->isTrackingOn(bTrack);
+			o << ",\"ra\":" << dRa << ",\"dec\":" << dDec << ",\"radecError\":" << e1
+			  << ",\"tracking\":" << jb(bTrack) << ",\"trackingError\":" << e2;
+			if(m_pMount->isZWOVariant()) {
+				bool bF = false, bT = false;
+				int nL = 0;
+				int e3 = m_pMount->getMeridianConfig(bF, bT, nL);
+				o << ",\"mountMeridian\":{\"flip\":" << jb(bF) << ",\"track\":" << jb(bT) << ",\"limit\":" << nL << ",\"error\":" << e3 << "}";
+			}
+		}
+		o << ",\"settings\":" << restSettingsJson() << "}";
+		r.body = o.str();
+		return r;
+	}
+	r.status = 404;
+	r.body = "{\"error\":\"not found; try /api/v1/status or /api/v1/settings\"}";
+	return r;
 }

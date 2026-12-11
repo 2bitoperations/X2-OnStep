@@ -16,7 +16,7 @@ SDK_LI   = ../X2-Examples/licensedinterfaces
 
 CPPFLAGS = -fPIC -Wall -Wextra -O2 -g $(OS_FLAG) -std=gnu++11 -I. -I$(SDK_LI)
 
-SRCS = main.cpp OnStep.cpp ZWOMount.cpp x2mount.cpp
+SRCS = main.cpp OnStep.cpp ZWOMount.cpp x2mount.cpp RestServer.cpp
 OBJS = $(SRCS:.cpp=.o)
 
 .PHONY: all clean validate_ui udev-install
