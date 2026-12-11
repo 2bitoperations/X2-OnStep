@@ -121,9 +121,78 @@ bool RestServer::tokenEquals(const std::string& a, const std::string& b)
 	return d == 0;
 }
 
+bool RestServer::base64Decode(const std::string& in, std::string& out)
+{
+	out.clear();
+	int val = 0, bits = -8;
+	for (char ch : in) {
+		int d;
+		if (ch >= 'A' && ch <= 'Z') d = ch - 'A';
+		else if (ch >= 'a' && ch <= 'z') d = ch - 'a' + 26;
+		else if (ch >= '0' && ch <= '9') d = ch - '0' + 52;
+		else if (ch == '+' || ch == '-') d = 62;
+		else if (ch == '/' || ch == '_') d = 63;
+		else if (ch == '=' || ch == ' ' || ch == '\r' || ch == '\n') continue;
+		else return false;
+		val = (val << 6) | d;
+		bits += 6;
+		if (bits >= 0) {
+			out += (char)((val >> bits) & 0xFF);
+			bits -= 8;
+		}
+	}
+	return true;
+}
+
+std::string RestServer::urlDecode(const std::string& s)
+{
+	std::string o;
+	for (size_t i = 0; i < s.size(); i++) {
+		if (s[i] == '+') o += ' ';
+		else if (s[i] == '%' && i + 2 < s.size() && isxdigit((unsigned char)s[i + 1]) && isxdigit((unsigned char)s[i + 2])) {
+			o += (char)strtol(s.substr(i + 1, 2).c_str(), nullptr, 16);
+			i += 2;
+		} else o += s[i];
+	}
+	return o;
+}
+
+std::map<std::string, std::string> RestServer::parseForm(const std::string& s)
+{
+	std::map<std::string, std::string> m;
+	size_t i = 0;
+	while (i <= s.size()) {
+		size_t amp = s.find('&', i);
+		if (amp == std::string::npos) amp = s.size();
+		std::string kv = s.substr(i, amp - i);
+		if (!kv.empty()) {
+			size_t eq = kv.find('=');
+			std::string k = urlDecode(kv.substr(0, eq)), v = eq == std::string::npos ? "" : urlDecode(kv.substr(eq + 1));
+			for (auto& ch : k) ch = (char)tolower((unsigned char)ch);
+			m[k] = v;
+		}
+		i = amp + 1;
+	}
+	return m;
+}
+
+bool RestServer::authorized(const std::string& sAuth, const std::string& sToken)
+{
+	if (sAuth.compare(0, 7, "Bearer ") == 0)
+		return tokenEquals(sAuth.substr(7), sToken);
+	if (sAuth.compare(0, 6, "Basic ") == 0) {
+		std::string dec;
+		if (!base64Decode(sAuth.substr(6), dec))
+			return false;
+		size_t c = dec.find(':');
+		return c != std::string::npos && tokenEquals(dec.substr(c + 1), sToken);
+	}
+	return false;
+}
+
 #ifndef REST_POSIX
 
-std::string RestServer::start(const std::string&, int, const std::string&, Handler, Logger)
+std::string RestServer::start(const std::string&, int, const std::string&, Handler, Logger, PublicPath)
 {
 	return "REST server is not supported on this platform";
 }
@@ -133,7 +202,8 @@ void RestServer::serveClient(int) {}
 
 #else
 
-std::string RestServer::start(const std::string& sBind, int nPort, const std::string& sToken, Handler handler, Logger logger)
+std::string RestServer::start(const std::string& sBind, int nPort, const std::string& sToken, Handler handler, Logger logger,
+                              PublicPath publicPath)
 {
 	stop();
 	if (sToken.size() < 16)
@@ -163,6 +233,7 @@ std::string RestServer::start(const std::string& sBind, int nPort, const std::st
 	m_sToken = sToken;
 	m_Handler = handler;
 	m_Logger = logger;
+	m_PublicPath = publicPath;
 	m_bStop = false;
 	m_bRunning = true;
 	m_Thread = std::thread(&RestServer::run, this, fd);
@@ -257,7 +328,10 @@ void RestServer::serveClient(int cfd)
 		std::istringstream ls(line);
 		ls >> req.method >> req.path;
 		size_t q = req.path.find('?');
-		if (q != std::string::npos) req.path.resize(q);
+		if (q != std::string::npos) {
+			req.query = req.path.substr(q + 1);
+			req.path.resize(q);
+		}
 	}
 	while (std::getline(hs, line)) {
 		if (!line.empty() && line.back() == '\r') line.pop_back();
@@ -273,32 +347,35 @@ void RestServer::serveClient(int cfd)
 		nLen = (size_t)strtoul(req.headers["content-length"].c_str(), nullptr, 10);
 	if (nLen > MAX_BODY) {
 		resp.status = 413;
-		resp.body = "{\"error\":\"body too large\"}";
+		resp.contentType = "text/plain";
+		resp.body = "body too large";
 	} else {
 		req.body = buf.substr(hdrEnd + 4);
 		while (req.body.size() < nLen)
 			if (!readSome(cfd, req.body, 5000))
 				return;
 		req.body.resize(nLen);
-		std::string auth = req.headers["authorization"];
-		if (auth.compare(0, 7, "Bearer ") != 0 || !tokenEquals(auth.substr(7), m_sToken)) {
+		bool bPublic = m_PublicPath && m_PublicPath(req.path);
+		if (!bPublic && !authorized(req.headers["authorization"], m_sToken)) {
 			resp.status = 401;
-			resp.body = "{\"error\":\"missing or wrong Bearer token\"}";
+			resp.contentType = "text/plain";
+			resp.body = "missing or wrong token (Authorization: Bearer <token>, or Basic with the token as the password)";
 			if (m_Logger) m_Logger("[RestServer] rejected " + req.method + " " + req.path + ": bad token");
 		} else {
 			try {
 				resp = m_Handler(req);
 			} catch (const std::exception& e) {
 				resp.status = 500;
-				resp.body = "{\"error\":\"" + jsonEscape(e.what()) + "\"}";
+				resp.contentType = "text/plain";
+				resp.body = e.what();
 			}
 		}
 	}
 	std::ostringstream o;
 	o << "HTTP/1.1 " << resp.status << " " << reason(resp.status) << "\r\n"
-	  << "Content-Type: application/json\r\nContent-Length: " << resp.body.size() << "\r\nConnection: close\r\n";
+	  << "Content-Type: " << resp.contentType << "\r\nContent-Length: " << resp.body.size() << "\r\nConnection: close\r\n";
 	if (resp.status == 401)
-		o << "WWW-Authenticate: Bearer realm=\"x2mount\"\r\n";
+		o << "WWW-Authenticate: Basic realm=\"alpaca\"\r\n";
 	o << "\r\n" << resp.body;
 	sendAll(cfd, o.str());
 }

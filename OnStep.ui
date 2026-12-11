@@ -717,13 +717,13 @@
       <item>
        <widget class="QGroupBox" name="groupBox_rest">
         <property name="title">
-         <string>Remote control (REST API)</string>
+         <string>Remote control (Alpaca API)</string>
         </property>
         <layout class="QGridLayout" name="restGrid">
          <item row="0" column="0" colspan="3">
           <widget class="QCheckBox" name="checkBox_restEnabled">
            <property name="text">
-            <string>Enable REST server (change limits and settings at runtime)</string>
+            <string>Enable ASCOM Alpaca server (change limits and settings at runtime)</string>
            </property>
           </widget>
          </item>

@@ -559,7 +559,7 @@ int X2Mount::execModalSettingsDialogImpl(bool &bRestChanged)
 	{
 		std::string sStatus;
 		if(m_Rest.running())
-			sStatus = "Running on " + m_sRestBind + ":" + std::to_string(m_Rest.port()) + ". GET/PATCH /api/v1/settings, GET /api/v1/status";
+			sStatus = "Running on " + m_sRestBind + ":" + std::to_string(m_Rest.port()) + ". Alpaca telescope/0 (actions zwo:getsettings, zwo:setsettings)";
 		else if(m_bRestEnabled)
 			sStatus = "Not running: " + m_sRestError;
 		else
@@ -1455,8 +1455,9 @@ void X2Mount::startRestServer()
 		m_pMount->log("[startRestServer] not started: " + m_sRestError);
 		return;
 	}
-	m_sRestError = m_Rest.start(m_sRestBind, m_nRestPort, m_sRestToken,
-		[this](const RestRequest &r) { return handleRest(r); },
+	Alpaca::ServerInfo info;
+	info.serverName = "TheSkyX OnStep/ZWO mount";
+	m_sRestError = m_Rest.start(m_sRestBind, m_nRestPort, m_sRestToken, &m_AlpacaDevice, info,
 		[this](const std::string &s) { X2MutexLocker ml(GetMutex()); m_pMount->log(s); });
 	if(m_sRestError.empty())
 		m_pMount->log("[startRestServer] REST API on " + m_sRestBind + ":" + std::to_string(m_nRestPort));
@@ -1594,50 +1595,74 @@ RestResponse X2Mount::restPatchSettings(const std::string &sBody)
 	return r;
 }
 
-RestResponse X2Mount::handleRest(const RestRequest &req)
+std::string X2Mount::restStatusJson()
 {
-	X2MutexLocker ml(GetMutex());
-	RestResponse r;
-	if(m_nDebugLevel >= 1)
-		m_pMount->log("[REST] " + req.method + " " + req.path + (req.body.empty() ? "" : " " + req.body));
-	if(req.path == "/api/v1/settings") {
-		if(req.method == "GET") {
-			r.body = restSettingsJson();
-			return r;
-		}
-		if(req.method == "PATCH" || req.method == "POST" || req.method == "PUT")
-			return restPatchSettings(req.body);
-		r.status = 405;
-		r.body = "{\"error\":\"GET or PATCH\"}";
-		return r;
+	std::ostringstream o;
+	o << "{\"linked\":" << jb(m_bLinked) << ",\"zwo\":" << jb(m_pMount->isZWOVariant());
+	if(m_bLinked && m_pMount->isZWOVariant()) {
+		bool bF = false, bT = false;
+		int nL = 0;
+		int e3 = m_pMount->getMeridianConfig(bF, bT, nL);
+		o << ",\"mountMeridian\":{\"flip\":" << jb(bF) << ",\"track\":" << jb(bT) << ",\"limit\":" << nL << ",\"error\":" << e3 << "}";
 	}
-	if(req.path == "/api/v1/status") {
-		if(req.method != "GET") {
-			r.status = 405;
-			r.body = "{\"error\":\"GET only\"}";
-			return r;
-		}
-		std::ostringstream o;
-		o << "{\"linked\":" << jb(m_bLinked) << ",\"zwo\":" << jb(m_pMount->isZWOVariant());
-		if(m_bLinked) {
-			double dRa = 0, dDec = 0;
-			bool bTrack = false;
-			int e1 = m_pMount->getRaAndDec(dRa, dDec);
-			int e2 = m_pMount->isTrackingOn(bTrack);
-			o << ",\"ra\":" << dRa << ",\"dec\":" << dDec << ",\"radecError\":" << e1
-			  << ",\"tracking\":" << jb(bTrack) << ",\"trackingError\":" << e2;
-			if(m_pMount->isZWOVariant()) {
-				bool bF = false, bT = false;
-				int nL = 0;
-				int e3 = m_pMount->getMeridianConfig(bF, bT, nL);
-				o << ",\"mountMeridian\":{\"flip\":" << jb(bF) << ",\"track\":" << jb(bT) << ",\"limit\":" << nL << ",\"error\":" << e3 << "}";
-			}
-		}
-		o << ",\"settings\":" << restSettingsJson() << "}";
-		r.body = o.str();
-		return r;
+	o << ",\"settings\":" << restSettingsJson() << "}";
+	return o.str();
+}
+
+#pragma mark - Alpaca Telescope
+
+std::string MountTelescope::driverVersion()
+{
+	char b[32];
+	snprintf(b, sizeof b, "%.2f-alpaca", (double)PLUGIN_VERSION);
+	return b;
+}
+
+bool MountTelescope::connected()
+{
+	return m_p->m_bLinked;
+}
+
+// zwo:getsettings -> JSON string {linked, zwo, mountMeridian (what the MOUNT reports), settings (plugin's saved copy)}
+// zwo:setsettings (Parameters = JSON object, keys as in settings) -> same JSON after applying; validated first.
+Alpaca::Reply MountTelescope::action(const std::string &sAction, const std::string &sParams)
+{
+	X2MutexLocker ml(m_p->GetMutex());
+	if(sAction == "zwo:getsettings")
+		return Alpaca::Reply::string(m_p->restStatusJson());
+	if(sAction == "zwo:setsettings") {
+		RestResponse r = m_p->restPatchSettings(sParams);
+		if(r.status == 200)
+			return Alpaca::Reply::string(m_p->restStatusJson());
+		int e = r.status == 400 ? Alpaca::InvalidValue : r.status == 409 ? Alpaca::InvalidOperation : Alpaca::DriverError;
+		return Alpaca::Reply::error(e, r.body);
 	}
-	r.status = 404;
-	r.body = "{\"error\":\"not found; try /api/v1/status or /api/v1/settings\"}";
-	return r;
+	return Alpaca::Reply::error(Alpaca::ActionNotImplemented, "unknown action " + sAction + " (zwo:getsettings, zwo:setsettings)");
+}
+
+Alpaca::Reply MountTelescope::member(const std::string &m, bool bPut, const Alpaca::Args &)
+{
+	if(bPut)
+		return Alpaca::Reply::error(Alpaca::NotImplemented, m + ": TheSkyX drives this mount; only settings are writable (zwo:setsettings)");
+	X2MutexLocker ml(m_p->GetMutex());
+	if(m == "rightascension" || m == "declination" || m == "tracking" || m == "atpark") {
+		if(!m_p->m_bLinked)
+			return Alpaca::Reply::error(Alpaca::NotConnected, "mount not connected in TheSkyX");
+		if(m == "tracking") {
+			bool b = false;
+			int e = m_p->m_pMount->isTrackingOn(b);
+			return e ? Alpaca::Reply::error(Alpaca::DriverError, "mount error " + std::to_string(e)) : Alpaca::Reply::boolean(b);
+		}
+		if(m == "atpark") {
+			bool b = false;
+			int e = m_p->m_pMount->getAtPark(b);
+			return e ? Alpaca::Reply::error(Alpaca::DriverError, "mount error " + std::to_string(e)) : Alpaca::Reply::boolean(b);
+		}
+		double dRa = 0, dDec = 0;
+		int e = m_p->m_pMount->getRaAndDec(dRa, dDec);
+		if(e)
+			return Alpaca::Reply::error(Alpaca::DriverError, "mount error " + std::to_string(e));
+		return Alpaca::Reply::number(m == "rightascension" ? dRa : dDec);
+	}
+	return Alpaca::Reply::error(Alpaca::NotImplemented, m + " is not implemented (TheSkyX drives this mount)");
 }

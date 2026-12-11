@@ -7,7 +7,7 @@ STRIP  = strip
 
 TARGET_LIB = libOnStep.so
 OS_FLAG    = -DSB_LINUX_BUILD
-LDFLAGS    = -shared -lstdc++
+LDFLAGS    = -shared -lstdc++ -lpthread -Wl,-Bsymbolic  # bind to our own classes (other X2 plugins export look-alike names)
 
 # The SDK headers use relative includes of the form "../../licensedinterfaces/foo.h".
 # Adding -I../X2-Examples/licensedinterfaces makes that path resolve as:
@@ -16,7 +16,7 @@ SDK_LI   = ../X2-Examples/licensedinterfaces
 
 CPPFLAGS = -fPIC -Wall -Wextra -O2 -g $(OS_FLAG) -std=gnu++11 -I. -I$(SDK_LI)
 
-SRCS = main.cpp OnStep.cpp ZWOMount.cpp x2mount.cpp RestServer.cpp
+SRCS = main.cpp OnStep.cpp ZWOMount.cpp x2mount.cpp RestServer.cpp AlpacaServer.cpp
 OBJS = $(SRCS:.cpp=.o)
 
 .PHONY: all clean validate_ui udev-install

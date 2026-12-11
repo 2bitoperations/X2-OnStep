@@ -30,7 +30,7 @@
 
 #include "OnStep.h"
 #include "ZWOMount.h"
-#include "RestServer.h"
+#include "AlpacaServer.h"
 
 
 #define PARENT_KEY			 "OnStepMount"
@@ -171,6 +171,29 @@ public:
     virtual ~MotorStatusInterface() {}
     virtual int motorStatus(unsigned short& u1, unsigned short& u2) = 0;
     virtual int motorStatus2(unsigned short& u1, unsigned short& u2) = 0;
+};
+
+class X2Mount;
+
+// The mount as an ASCOM Alpaca Telescope (device 0). TSX drives the mount: only position/tracking/park state are
+// readable here; mount-side settings go through the actions zwo:getsettings / zwo:setsettings. See ALPACA.md.
+class MountTelescope : public Alpaca::Device {
+public:
+	explicit MountTelescope(X2Mount *p) : m_p(p) {}
+	std::string deviceType() const override { return "telescope"; }
+	std::string displayType() const override { return "Telescope"; }
+	std::string name() override { return "OnStep/ZWO mount (TheSkyX)"; }
+	std::string description() override { return "OnStep / ZWO AM mount via TheSkyX X2 plugin"; }
+	std::string driverInfo() override { return "X2 OnStep plugin with Alpaca server (tsx-ekos-bridge)"; }
+	std::string driverVersion() override;
+	int interfaceVersion() override { return 4; }
+	std::string uniqueId() override { return "tsx-x2-onstep-mount-0"; }
+	bool connected() override;
+	std::vector<std::string> supportedActions() override { return {"zwo:getsettings", "zwo:setsettings"}; }
+	Alpaca::Reply action(const std::string &sAction, const std::string &sParams) override;
+	Alpaca::Reply member(const std::string &m, bool bPut, const Alpaca::Args &a) override;
+private:
+	X2Mount *m_p;
 };
 
 class __CLASS_ATTRIBUTE__((weak,visibility("default"))) X2Mount : public MountDriverInterface
@@ -393,7 +416,9 @@ private:
 	int		applyZWOMeridian(bool bFlip, bool bTrack, int nLimit, const char *pszWho);
 
 	// Optional REST server (settings dialog: "Remote control"). Off unless enabled; token required.
-	RestServer	m_Rest;
+	friend class MountTelescope;
+	Alpaca::Server	m_Rest;
+	MountTelescope	m_AlpacaDevice{this};
 	bool		m_bRestEnabled;
 	int			m_nRestPort;
 	std::string	m_sRestBind;
@@ -401,7 +426,7 @@ private:
 	std::string	m_sRestError;       // last start error, shown in the dialog
 	int			m_nLastMountErr = 0; // set by applyZWO*() when sent to the mount
 	void		startRestServer();
-	RestResponse handleRest(const RestRequest &req);
+	std::string	restStatusJson();          // caller holds the mutex
 	std::string	restSettingsJson();
 	RestResponse restPatchSettings(const std::string &sBody);
 
